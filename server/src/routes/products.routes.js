@@ -684,6 +684,71 @@ router.delete('/:id', authenticateToken, requireRole(['ADMIN', 'MANAGER']), asyn
   }
 });
 
+function resolveImportSku(row, fallbackIndex) {
+  return isSmartSku(row.sku)
+    ? row.sku.trim().toUpperCase()
+    : generateSmartSku(row.name, row.category || 'General', fallbackIndex);
+}
+
+// POST /api/products/check-duplicates - Preview which rows already exist in catalog before importing
+router.post('/check-duplicates', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
+  try {
+    const { items } = req.body;
+    if (!Array.isArray(items)) {
+      return res.status(400).json({ error: 'Invalid items array.' });
+    }
+    if (items.length === 0) {
+      return res.json({ totalChecked: 0, duplicateCount: 0, duplicates: [] });
+    }
+
+    const existing = await prisma.product.findMany({
+      select: { id: true, name: true, sku: true, currentStock: true, sellingPrice: true, mrp: true },
+    });
+
+    const bySku = new Map();
+    const byName = new Map();
+    for (const p of existing) {
+      if (p.sku) bySku.set(p.sku.trim().toUpperCase(), p);
+      if (p.name) byName.set(p.name.trim().toLowerCase(), p);
+    }
+
+    const duplicates = [];
+    for (let i = 0; i < items.length; i++) {
+      const row = items[i] || {};
+      const trimmedName = String(row.name || '').trim();
+      if (!trimmedName) continue;
+
+      const sku = resolveImportSku(row, i + 1);
+      const skuMatch = bySku.get(sku);
+      const nameMatch = byName.get(trimmedName.toLowerCase());
+      const match = skuMatch || nameMatch;
+
+      if (match) {
+        duplicates.push({
+          rowIndex: i,
+          name: trimmedName,
+          sku,
+          matchedBy: skuMatch && nameMatch ? 'SKU & Name' : skuMatch ? 'SKU' : 'Name',
+          existingId: match.id,
+          existingSku: match.sku,
+          existingName: match.name,
+          existingStock: match.currentStock,
+          existingMrp: match.mrp ?? match.sellingPrice,
+        });
+      }
+    }
+
+    res.json({
+      totalChecked: items.length,
+      duplicateCount: duplicates.length,
+      duplicates,
+    });
+  } catch (err) {
+    console.error('Check duplicates error:', err);
+    res.status(500).json({ error: 'Failed to check catalog duplicates.' });
+  }
+});
+
 // POST /api/products/bulk-import - Bulk import with duplicate detection and image handling
 router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
@@ -693,7 +758,10 @@ router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER'])
     }
 
     const imported = [];
+    const duplicates = [];
     const errors = [];
+    let createdCount = 0;
+    let updatedCount = 0;
 
     // Pre-cache categories in memory for speed
     const existingCats = await prisma.category.findMany();
@@ -717,9 +785,7 @@ router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER'])
 
         // Auto-assign SKU: uses Smart SKU [Dept]-[BK-number/code]-[Tier]
         // If raw code in Excel is missing or raw supplier code (E226, BK2129), generate full smart SKU
-        const sku = isSmartSku(row.sku)
-          ? row.sku.trim().toUpperCase()
-          : generateSmartSku(row.name, row.category || 'General', i + 1);
+        const sku = resolveImportSku(row, i + 1);
         
         let barcode = row.barcode && String(row.barcode).trim() ? String(row.barcode).trim() : null;
         if (!barcode) {
@@ -795,6 +861,12 @@ router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER'])
           },
         });
         if (dupProd) {
+          const matchedBy =
+            dupProd.sku === sku && dupProd.name.trim().toLowerCase() === row.name.trim().toLowerCase()
+              ? 'SKU & Name'
+              : dupProd.sku === sku
+                ? 'SKU'
+                : 'Name';
           const updateData = {
             name: row.name.trim(),
             currentStock,
@@ -814,6 +886,14 @@ router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER'])
             data: updateData,
           });
 
+          updatedCount++;
+          duplicates.push({
+            name: row.name.trim(),
+            sku,
+            matchedBy,
+            previousStock: dupProd.currentStock,
+            newStock: currentStock,
+          });
           imported.push(updatedProd);
           continue;
         }
@@ -861,17 +941,27 @@ router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER'])
           });
         }
 
+        createdCount++;
         imported.push(prod);
       } catch (rowErr) {
         errors.push({ row: i + 1, error: rowErr.message });
       }
     }
 
-    req.logAudit('BULK_IMPORT_PRODUCTS', 'PRODUCT', null, { importedCount: imported.length, errorsCount: errors.length });
+    req.logAudit('BULK_IMPORT_PRODUCTS', 'PRODUCT', null, {
+      importedCount: imported.length,
+      createdCount,
+      updatedCount,
+      errorsCount: errors.length,
+    });
 
     res.json({
       success: true,
       importedCount: imported.length,
+      createdCount,
+      updatedCount,
+      duplicatesCount: duplicates.length,
+      duplicates,
       errorsCount: errors.length,
       errors,
     });

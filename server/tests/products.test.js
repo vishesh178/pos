@@ -226,3 +226,65 @@ test('Products route: filters correctly by hasImage parameter', async () => {
     assert.ok(!p.imageUrl || p.imageUrl.trim() === '');
   }
 });
+
+test('Products bulk import: check-duplicates flags existing items and bulk-import reports createdCount vs updatedCount', async () => {
+  const productsRoutes = require('../src/routes/products.routes');
+  const adminUser = await prisma.user.findFirst({ where: { role: 'ADMIN' } });
+  const stamp = Date.now();
+  const existingSku = `SP-DUPTST-${stamp}`;
+  const newSku = `SP-NEWTST-${stamp}`;
+
+  const existingProd = await prisma.product.create({
+    data: {
+      name: `Existing Dup Check ${stamp}`,
+      sku: existingSku,
+      barcode: `8908099${String(stamp).slice(-6)}`,
+      sellingPrice: 1200,
+      purchasePrice: 600,
+      mrp: 1200,
+      currentStock: 5,
+    },
+  });
+
+  try {
+    // 1. Pre-import duplicate check
+    const checkRes = await invokeRoute(productsRoutes, {
+      method: 'POST',
+      path: '/check-duplicates',
+      user: adminUser,
+      body: {
+        items: [
+          { name: existingProd.name, sku: existingSku, category: 'SHOWPIC' },
+          { name: `Brand New Item ${stamp}`, sku: newSku, category: 'SHOWPIC' },
+        ],
+      },
+    });
+    assert.equal(checkRes.status, 200);
+    assert.equal(checkRes.json.duplicateCount, 1);
+    assert.equal(checkRes.json.duplicates[0].rowIndex, 0);
+    assert.equal(checkRes.json.duplicates[0].existingSku, existingSku);
+
+    // 2. Bulk import returns accurate createdCount and updatedCount
+    const importRes = await invokeRoute(productsRoutes, {
+      method: 'POST',
+      path: '/bulk-import',
+      user: adminUser,
+      body: {
+        items: [
+          { name: existingProd.name, sku: existingSku, category: 'SHOWPIC', mrp: 1500, currentStock: 10 },
+          { name: `Brand New Item ${stamp}`, sku: newSku, category: 'SHOWPIC', mrp: 900, currentStock: 3 },
+        ],
+      },
+    });
+    assert.equal(importRes.status, 200);
+    assert.equal(importRes.json.createdCount, 1);
+    assert.equal(importRes.json.updatedCount, 1);
+    assert.equal(importRes.json.duplicatesCount, 1);
+    assert.equal(importRes.json.duplicates[0].sku, existingSku);
+    assert.equal(importRes.json.duplicates[0].previousStock, 5);
+    assert.equal(importRes.json.duplicates[0].newStock, 10);
+  } finally {
+    await prisma.stockMovement.deleteMany({ where: { product: { sku: { in: [existingSku, newSku] } } } });
+    await prisma.product.deleteMany({ where: { sku: { in: [existingSku, newSku] } } });
+  }
+});

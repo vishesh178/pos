@@ -5,6 +5,7 @@ import {
   FileText,
   CheckCircle,
   AlertCircle,
+  AlertTriangle,
   Download,
   FileSpreadsheet,
   Check,
@@ -31,11 +32,47 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
   const [csvText, setCsvText] = useState('');
   const [parsedRows, setParsedRows] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [checkingDuplicates, setCheckingDuplicates] = useState(false);
+  const [duplicateMap, setDuplicateMap] = useState({});
+  const [duplicateList, setDuplicateList] = useState([]);
   const [progress, setProgress] = useState(null); // { current, total, percent }
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
 
   if (!isOpen) return null;
+
+  const checkCatalogDuplicates = async (items) => {
+    if (!items || items.length === 0) {
+      setDuplicateMap({});
+      setDuplicateList([]);
+      return;
+    }
+    setCheckingDuplicates(true);
+    try {
+      const res = await fetch('/api/products/check-duplicates', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          items: items.map((r) => ({ name: r.name, sku: r.sku, category: r.category })),
+        }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const map = {};
+      for (const d of data.duplicates || []) {
+        map[d.rowIndex] = d;
+      }
+      setDuplicateMap(map);
+      setDuplicateList(data.duplicates || []);
+    } catch {
+      // Non-blocking preview check
+    } finally {
+      setCheckingDuplicates(false);
+    }
+  };
 
   // Generate and download a formatted Excel template with sample products
   const downloadSampleTemplate = () => {
@@ -126,10 +163,13 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
         setSheetName(parsed.sheetName);
         setParsedRows(parsed.items);
         setError('');
+        checkCatalogDuplicates(parsed.items);
       } catch (err) {
         console.error('Excel upload read error:', err);
         setError('Could not parse Excel file: ' + (err.message || 'Invalid or corrupted format'));
         setParsedRows([]);
+        setDuplicateMap({});
+        setDuplicateList([]);
       }
     };
 
@@ -144,9 +184,12 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
       const parsed = parseWorkbookSheet(workbookRef.current, nextSheet, fileName);
       setParsedRows(parsed.items);
       setError('');
+      checkCatalogDuplicates(parsed.items);
     } catch (err) {
       setError(err.message || 'No valid product rows detected on this sheet.');
       setParsedRows([]);
+      setDuplicateMap({});
+      setDuplicateList([]);
     }
   };
 
@@ -157,6 +200,8 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
 
     if (!text.trim()) {
       setParsedRows([]);
+      setDuplicateMap({});
+      setDuplicateList([]);
       return;
     }
 
@@ -177,9 +222,12 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
       const parsed = parseProductRows(rows, 'Pasted Data');
       setParsedRows(parsed.items);
       setError('');
+      checkCatalogDuplicates(parsed.items);
     } catch (err) {
       setError(err.message || 'Failed to read pasted format.');
       setParsedRows([]);
+      setDuplicateMap({});
+      setDuplicateList([]);
     }
   };
 
@@ -195,7 +243,10 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
     const hasImages = parsedRows.some((r) => !!r.imageBase64);
     const BATCH_SIZE = hasImages ? 8 : 250;
     let totalImported = 0;
+    let totalCreated = 0;
+    let totalUpdated = 0;
     let totalErrors = 0;
+    const allDuplicates = [];
 
     try {
       for (let i = 0; i < parsedRows.length; i += BATCH_SIZE) {
@@ -220,11 +271,19 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
         if (!res.ok) throw new Error(data.error || 'Batch import failed at item ' + i);
 
         totalImported += data.importedCount || 0;
+        totalCreated += data.createdCount || 0;
+        totalUpdated += data.updatedCount || 0;
         totalErrors += data.errorsCount || 0;
+        if (Array.isArray(data.duplicates)) {
+          allDuplicates.push(...data.duplicates);
+        }
       }
 
       setResult({
         importedCount: totalImported,
+        createdCount: totalCreated,
+        updatedCount: totalUpdated,
+        duplicates: allDuplicates,
         errorsCount: totalErrors,
       });
 
@@ -274,13 +333,55 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
           )}
 
           {result && (
-            <div className="p-4 bg-emerald-950/60 border border-emerald-800/80 rounded-xl text-emerald-300 text-xs space-y-1.5">
-              <div className="flex items-center gap-2 font-bold text-sm text-emerald-200">
-                <CheckCircle className="w-4 h-4 text-emerald-400" />
-                <span>Import Succeeded: {result.importedCount} products added / updated in catalog!</span>
+            <div
+              className={`p-4 rounded-xl text-xs space-y-2 border ${
+                result.updatedCount > 0 && result.createdCount === 0
+                  ? 'bg-amber-950/60 border-amber-700/80 text-amber-200'
+                  : 'bg-emerald-950/60 border-emerald-800/80 text-emerald-300'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-bold text-sm">
+                {result.updatedCount > 0 && result.createdCount === 0 ? (
+                  <>
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span className="text-amber-200">
+                      Duplicate Items Found: 0 new added, {result.updatedCount} already in catalog (updated)
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span className="text-emerald-200">
+                      Import Completed: {result.createdCount} new added
+                      {result.updatedCount > 0 ? `, ${result.updatedCount} existing updated` : ''}
+                    </span>
+                  </>
+                )}
               </div>
+              {result.updatedCount > 0 && (
+                <div className="p-2.5 rounded-lg bg-amber-950/70 border border-amber-700/60 text-amber-200 space-y-1">
+                  <div className="font-semibold text-[11px] flex items-center gap-1.5 text-amber-300">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {result.updatedCount} item{result.updatedCount === 1 ? ' was' : 's were'} already present in your catalog and updated (not duplicated):
+                    </span>
+                  </div>
+                  {result.duplicates?.length > 0 && (
+                    <div className="max-h-24 overflow-y-auto text-[11px] font-mono text-amber-100/90 space-y-0.5 pl-5">
+                      {result.duplicates.slice(0, 25).map((d, idx) => (
+                        <div key={idx}>
+                          • {d.sku} — {d.name} <span className="text-amber-400">({d.matchedBy}, stock {d.previousStock} → {d.newStock})</span>
+                        </div>
+                      ))}
+                      {result.duplicates.length > 25 && (
+                        <div className="text-amber-400">...and {result.duplicates.length - 25} more existing items</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
               {result.errorsCount > 0 && (
-                <p className="text-amber-400 text-[11px]">
+                <p className="text-rose-300 text-[11px]">
                   {result.errorsCount} rows skipped due to invalid data.
                 </p>
               )}
@@ -384,6 +485,49 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
             </div>
           )}
 
+          {/* Pre-Import Duplicate Warning */}
+          {parsedRows.length > 0 && (checkingDuplicates || duplicateList.length > 0) && (
+            <div className="p-3.5 bg-amber-950/60 border border-amber-700/80 rounded-xl text-amber-200 text-xs space-y-2">
+              {checkingDuplicates ? (
+                <div className="flex items-center gap-2 text-amber-300 font-medium">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>Checking catalog for existing / duplicate products...</span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-start gap-2 font-bold text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <span>
+                        Warning: {duplicateList.length} of {parsedRows.length} product{parsedRows.length === 1 ? '' : 's'} already exist in your catalog!
+                      </span>
+                      <p className="text-[11px] font-normal text-amber-300/90 mt-0.5">
+                        If you proceed, matching items will update existing catalog stock &amp; MRP instead of creating duplicates.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="max-h-24 overflow-y-auto bg-stone-950/60 border border-amber-800/50 rounded-lg p-2 space-y-1 text-[11px] font-mono">
+                    {duplicateList.slice(0, 20).map((d, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2 text-amber-100">
+                        <span className="truncate">
+                          <span className="text-amber-400">{d.existingSku}</span> — {d.existingName}
+                        </span>
+                        <span className="shrink-0 text-amber-300/90">
+                          Matched {d.matchedBy} (Stock: {d.existingStock}, MRP: ₹{d.existingMrp || 0})
+                        </span>
+                      </div>
+                    ))}
+                    {duplicateList.length > 20 && (
+                      <div className="text-amber-400 pt-0.5">
+                        ...and {duplicateList.length - 20} more existing items marked below
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           {/* Parsed Rows Preview */}
           {parsedRows.length > 0 && (
             <div>
@@ -393,6 +537,12 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
                   Preview: {parsedRows.length} Products Detected
                 </h4>
                 <div className="flex items-center gap-2">
+                  {duplicateList.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-mono text-[11px] flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" />
+                      {duplicateList.length} Already in Catalog
+                    </span>
+                  )}
                   {imagesCount > 0 && (
                     <span className="text-[11px] text-emerald-400 font-mono flex items-center gap-1">
                       📸 {imagesCount} photos linked automatically
@@ -417,29 +567,44 @@ export default function ImportModal({ isOpen, onClose, onImported }) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-800 text-stone-300">
-                    {parsedRows.slice(0, 15).map((r, i) => (
-                      <tr key={i} className="hover:bg-stone-900/60">
-                        <td className="px-3 py-1.5 text-center">
-                          {r.imageBase64 ? (
-                            <img
-                              src={r.imageBase64}
-                              alt={r.name}
-                              className="w-8 h-8 rounded-lg object-cover border border-amber-500/40 mx-auto"
-                            />
-                          ) : (
-                            <div className="w-8 h-8 rounded-lg bg-stone-900 border border-stone-800 flex items-center justify-center text-stone-600 mx-auto">
-                              <ImageIcon className="w-4 h-4 opacity-40" />
+                    {parsedRows.slice(0, 15).map((r, i) => {
+                      const dupInfo = duplicateMap[i];
+                      return (
+                        <tr key={i} className={dupInfo ? 'bg-amber-950/25 hover:bg-amber-950/40' : 'hover:bg-stone-900/60'}>
+                          <td className="px-3 py-1.5 text-center">
+                            {r.imageBase64 ? (
+                              <img
+                                src={r.imageBase64}
+                                alt={r.name}
+                                className="w-8 h-8 rounded-lg object-cover border border-amber-500/40 mx-auto"
+                              />
+                            ) : (
+                              <div className="w-8 h-8 rounded-lg bg-stone-900 border border-stone-800 flex items-center justify-center text-stone-600 mx-auto">
+                                <ImageIcon className="w-4 h-4 opacity-40" />
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-1.5 font-medium text-stone-100">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span>{r.name}</span>
+                              {dupInfo && (
+                                <span
+                                  title={`Already in catalog (${dupInfo.matchedBy}: ${dupInfo.existingSku})`}
+                                  className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold uppercase tracking-wide"
+                                >
+                                  Already Exists
+                                </span>
+                              )}
                             </div>
-                          )}
-                        </td>
-                        <td className="px-3 py-1.5 font-medium text-stone-100">{r.name}</td>
-                        <td className="px-3 py-1.5 text-stone-400">{r.category || 'General'}</td>
-                        <td className="px-3 py-1.5 font-mono text-[11px] text-amber-400">{r.sku || 'Auto-SKU'}</td>
-                        {isAdmin && <td className="px-3 py-1.5 text-right font-mono">₹{r.purchasePrice || 0}</td>}
-                        <td className="px-3 py-1.5 text-right font-mono text-amber-400 font-bold">₹{r.mrp || r.sellingPrice || 0}</td>
-                        <td className="px-3 py-1.5 text-right font-bold text-emerald-400">{r.currentStock || 0}</td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="px-3 py-1.5 text-stone-400">{r.category || 'General'}</td>
+                          <td className="px-3 py-1.5 font-mono text-[11px] text-amber-400">{r.sku || 'Auto-SKU'}</td>
+                          {isAdmin && <td className="px-3 py-1.5 text-right font-mono">₹{r.purchasePrice || 0}</td>}
+                          <td className="px-3 py-1.5 text-right font-mono text-amber-400 font-bold">₹{r.mrp || r.sellingPrice || 0}</td>
+                          <td className="px-3 py-1.5 text-right font-bold text-emerald-400">{r.currentStock || 0}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
