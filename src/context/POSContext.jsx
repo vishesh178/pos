@@ -19,6 +19,7 @@ export function POSProvider({ children }) {
   });
   const [invoiceDiscount, setInvoiceDiscount] = useState(0);
   const [editingInvoice, setEditingInvoice] = useState(null);
+  const [targetInvoiceNumber, setTargetInvoiceNumber] = useState(null);
   const [businessProfile, setBusinessProfile] = useState(null);
   const [pricebooks, setPricebooks] = useState([]);
   const [activePricebook, setActivePricebook] = useState(null);
@@ -166,6 +167,7 @@ export function POSProvider({ children }) {
     setCart([]);
     setInvoiceDiscount(0);
     setEditingInvoice(null);
+    setTargetInvoiceNumber(null);
     const def = pricebooks.find((p) => p.isDefault) || pricebooks.find((p) => p.code === 'RETAIL') || null;
     if (def) setActivePricebook(def);
     setCustomer({
@@ -231,6 +233,7 @@ export function POSProvider({ children }) {
     (estimate) => {
       if (!estimate) return;
       setEditingInvoice(null);
+      setTargetInvoiceNumber(null);
       hydrateFromDocument(estimate);
     },
     [hydrateFromDocument]
@@ -239,6 +242,7 @@ export function POSProvider({ children }) {
   const loadInvoiceIntoCart = useCallback(
     (invoice) => {
       if (!invoice) return;
+      setTargetInvoiceNumber(null);
       setEditingInvoice({
         id: invoice.id,
         invoiceNumber: invoice.invoiceNumber,
@@ -334,6 +338,8 @@ export function POSProvider({ children }) {
         loadEstimateIntoCart,
         editingInvoice,
         loadInvoiceIntoCart,
+        targetInvoiceNumber,
+        setTargetInvoiceNumber,
         businessProfile,
       }}
     >

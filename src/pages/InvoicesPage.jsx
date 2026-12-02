@@ -21,10 +21,11 @@ import ReceiptModal from '../components/pos/ReceiptModal';
 
 export default function InvoicesPage() {
   const { token, user } = useAuth();
-  const { loadInvoiceIntoCart } = usePOS();
+  const { loadInvoiceIntoCart, setTargetInvoiceNumber, clearCart } = usePOS();
   const navigate = useNavigate();
 
   const [invoices, setInvoices] = useState([]);
+  const [missingNumbers, setMissingNumbers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -40,8 +41,23 @@ export default function InvoicesPage() {
 
   useEffect(() => {
     fetchInvoices();
+    fetchMissingNumbers();
     fetchBusinessProfile();
   }, [statusFilter]);
+
+  const fetchMissingNumbers = async () => {
+    try {
+      const res = await fetch('/api/pos/missing-invoice-numbers', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setMissingNumbers(data.missingNumbers || []);
+      }
+    } catch (err) {
+      console.warn('Failed to fetch missing invoice numbers:', err);
+    }
+  };
 
   const fetchBusinessProfile = async () => {
     try {
@@ -89,6 +105,12 @@ export default function InvoicesPage() {
     navigate('/pos');
   };
 
+  const handleCreateDeletedBill = (invoiceNumber) => {
+    clearCart();
+    setTargetInvoiceNumber(invoiceNumber);
+    navigate('/pos');
+  };
+
   const handleDeleteInvoice = async () => {
     if (!invoiceToDelete) return;
     setDeleting(true);
@@ -119,8 +141,9 @@ export default function InvoicesPage() {
       });
 
       setInvoiceToDelete(null);
-      // Refresh list
+      // Refresh list & missing bill gap numbers
       fetchInvoices();
+      fetchMissingNumbers();
       window.dispatchEvent(new CustomEvent('inventory-updated'));
     } catch (err) {
       alert('Delete error: ' + err.message);
@@ -203,6 +226,35 @@ export default function InvoicesPage() {
           <p className="text-2xl font-black font-mono text-rose-400 mt-1">₹{totalBalance.toLocaleString('en-IN')}</p>
         </div>
       </div>
+
+      {/* Missing / Deleted Bill Numbers Quick-Recreate Bar */}
+      {missingNumbers.length > 0 && (
+        <div className="p-3.5 bg-amber-950/40 border border-amber-700/60 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <div className="flex items-center gap-2 text-amber-300">
+            <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              <strong>Deleted / Missing Bill Numbers:</strong> Click one to create a new bill using that gap number:
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {missingNumbers.slice(0, 8).map((m) => (
+              <button
+                key={m.invoiceNumber}
+                type="button"
+                onClick={() => handleCreateDeletedBill(m.invoiceNumber)}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-stone-950 border border-amber-500/40 font-mono font-bold text-[11px] transition-colors cursor-pointer"
+              >
+                + Make {m.invoiceNumber}
+              </button>
+            ))}
+            {missingNumbers.length > 8 && (
+              <span className="text-[11px] font-mono text-amber-400/80 px-1">
+                +{missingNumbers.length - 8} more (select in POS checkout)
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Search and Filter Controls */}
       <div className="p-4 bg-stone-900 border border-stone-800 rounded-2xl shadow-xl flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">

@@ -144,6 +144,7 @@ router.post('/checkout', authenticateToken, requireRole(['ADMIN', 'MANAGER', 'BI
       pricebookId,
       pricebookName,
       notes,
+      customInvoiceNumber,
     } = req.body;
 
     if (!items || !Array.isArray(items) || items.length === 0) {
@@ -168,13 +169,37 @@ router.post('/checkout', authenticateToken, requireRole(['ADMIN', 'MANAGER', 'BI
 
     // Execute atomic checkout in a single Prisma transaction
     const invoice = await prisma.$transaction(async (tx) => {
-      // 1. Generate unique invoice number
+      // 1. Generate or assign requested invoice number (supports recreating deleted gap numbers)
       const prefix = business ? business.invoicePrefix : 'CA-';
       const nextNum = business ? business.invoiceNextNumber : 1001;
-      const invoiceNumber = `${prefix}${nextNum}`;
+      let invoiceNumber = `${prefix}${nextNum}`;
 
-      // Increment sequence
-      if (business) {
+      if (customInvoiceNumber && String(customInvoiceNumber).trim()) {
+        const requestedRaw = String(customInvoiceNumber).trim();
+        invoiceNumber = /^\d+$/.test(requestedRaw) ? `${prefix}${requestedRaw}` : requestedRaw;
+
+        const conflict = await tx.invoice.findUnique({
+          where: { invoiceNumber },
+          select: { id: true },
+        });
+        if (conflict) {
+          const dupErr = new Error(`Invoice ${invoiceNumber} already exists.`);
+          dupErr.statusCode = 409;
+          throw dupErr;
+        }
+
+        // Only advance invoiceNextNumber if requested number is >= current nextNum
+        const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const m = invoiceNumber.match(new RegExp(`^${escapedPrefix}(\\d+)$`, 'i'));
+        const reqNum = m ? parseInt(m[1], 10) : null;
+        if (business && reqNum !== null && reqNum >= nextNum) {
+          await tx.businessProfile.update({
+            where: { id: business.id },
+            data: { invoiceNextNumber: reqNum + 1 },
+          });
+        }
+      } else if (business) {
+        // Standard sequential billing: increment next bill number
         await tx.businessProfile.update({
           where: { id: business.id },
           data: { invoiceNextNumber: nextNum + 1 },
@@ -315,7 +340,78 @@ router.post('/checkout', authenticateToken, requireRole(['ADMIN', 'MANAGER', 'BI
     });
   } catch (err) {
     console.error('Checkout error:', err);
-    res.status(500).json({ error: 'Checkout transaction failed: ' + err.message });
+    res.status(err.statusCode || 500).json({ error: err.statusCode ? err.message : 'Checkout transaction failed: ' + err.message });
+  }
+});
+
+// GET /api/pos/missing-invoice-numbers - Detect deleted/missing gap numbers before next sequence
+router.get('/missing-invoice-numbers', async (req, res) => {
+  try {
+    const business = await prisma.businessProfile.findFirst();
+    const prefix = business ? business.invoicePrefix : 'CA-';
+    const nextNum = business ? business.invoiceNextNumber : 1001;
+    const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const prefixRegex = new RegExp(`^${escapedPrefix}(\\d+)$`);
+
+    const [invoices, deletedLogs] = await Promise.all([
+      prisma.invoice.findMany({ select: { invoiceNumber: true } }),
+      prisma.auditLog.findMany({
+        where: { action: 'DELETE_INVOICE', entityType: 'INVOICE' },
+        select: { details: true },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+      }),
+    ]);
+
+    const existingNums = new Set();
+    for (const inv of invoices) {
+      const m = (inv.invoiceNumber || '').match(prefixRegex);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n < nextNum) existingNums.add(n);
+      }
+    }
+
+    const missingSet = new Set();
+    if (existingNums.size > 0) {
+      const minExisting = Math.min(...existingNums);
+      const scanStart = Math.max(minExisting, nextNum - 5000);
+      for (let n = scanStart; n < nextNum; n++) {
+        if (!existingNums.has(n)) {
+          missingSet.add(n);
+        }
+      }
+    }
+
+    for (const log of deletedLogs) {
+      if (!log.details) continue;
+      try {
+        const parsed = JSON.parse(log.details);
+        const m = (parsed?.invoiceNumber || '').match(prefixRegex);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (n < nextNum && !existingNums.has(n)) {
+            missingSet.add(n);
+          }
+        }
+      } catch {
+        // Ignore unparseable audit details
+      }
+    }
+
+    const missingNumbers = [...missingSet]
+      .sort((a, b) => a - b)
+      .map((n) => ({ number: n, invoiceNumber: `${prefix}${n}` }));
+
+    res.json({
+      prefix,
+      nextNumber: nextNum,
+      nextInvoiceNumber: `${prefix}${nextNum}`,
+      missingNumbers,
+    });
+  } catch (err) {
+    console.error('Fetch missing invoice numbers error:', err);
+    res.status(500).json({ error: 'Failed to detect missing invoice numbers.' });
   }
 });
 

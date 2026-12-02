@@ -598,3 +598,99 @@ test('PUT /api/pos/invoices/:id - edits bill items, reconciles net stock delta, 
     await prisma.customer.deleteMany({ where: { id: { in: [customerA.id, customerB.id] } } });
   }
 });
+
+test('GET /api/pos/missing-invoice-numbers and POST /checkout customInvoiceNumber fill deleted bill gaps without incrementing sequence', async () => {
+  const posRouter = require('../src/routes/pos.routes');
+  const missingRoute = posRouter.stack.find((s) => s.route && s.route.path === '/missing-invoice-numbers' && s.route.methods.get);
+  const checkoutRoute = posRouter.stack.find((s) => s.route && s.route.path === '/checkout' && s.route.methods.post);
+  assert.ok(missingRoute && checkoutRoute);
+
+  const missingHandler = missingRoute.route.stack[missingRoute.route.stack.length - 1].handle;
+  const checkoutHandler = checkoutRoute.route.stack[checkoutRoute.route.stack.length - 1].handle;
+
+  const business = await prisma.businessProfile.findFirst();
+  const originalNext = business.invoiceNextNumber;
+  const prefix = business.invoicePrefix || 'CA-';
+  const gapBase = originalNext + 100;
+  const numA = `${prefix}${gapBase}`;
+  const numGap = `${prefix}${gapBase + 1}`;
+  const numC = `${prefix}${gapBase + 2}`;
+
+  const prod = await prisma.product.create({
+    data: {
+      name: `Gap Bill Prod ${Date.now()}`,
+      sku: `SP-GAP-${Date.now()}`,
+      barcode: `8908033${String(Date.now()).slice(-6)}`,
+      sellingPrice: 500,
+      purchasePrice: 200,
+      mrp: 500,
+      currentStock: 10,
+    },
+  });
+
+  // Create numA and numC, leaving numGap missing while next sequence is gapBase + 3
+  const invA = await prisma.invoice.create({
+    data: { invoiceNumber: numA, customerName: 'Gap A', subtotal: 500, grandTotal: 500, paidAmount: 500, balanceAmount: 0 },
+  });
+  const invC = await prisma.invoice.create({
+    data: { invoiceNumber: numC, customerName: 'Gap C', subtotal: 500, grandTotal: 500, paidAmount: 500, balanceAmount: 0 },
+  });
+  await prisma.businessProfile.update({
+    where: { id: business.id },
+    data: { invoiceNextNumber: gapBase + 3 },
+  });
+
+  const invoke = (handler, body = {}) =>
+    new Promise((resolve) => {
+      let statusCode = 200;
+      const req = { body, params: {}, query: {}, user: { name: 'Admin', role: 'ADMIN' }, logAudit: () => {} };
+      const res = {
+        status(code) { statusCode = code; return this; },
+        json(data) { resolve({ status: statusCode, body: data }); },
+      };
+      handler(req, res);
+    });
+
+  let createdGapInvId = null;
+  try {
+    const missingRes = await invoke(missingHandler);
+    assert.equal(missingRes.status, 200);
+    assert.ok(missingRes.body.missingNumbers.some((m) => m.invoiceNumber === numGap));
+
+    const checkoutRes = await invoke(checkoutHandler, {
+      customerName: 'Recreated Gap Customer',
+      items: [{ productId: prod.id, productName: prod.name, sku: prod.sku, quantity: 1, unitPrice: 500, mrp: 500, gstRate: 0 }],
+      paymentMethod: 'CASH',
+      paidAmount: 500,
+      customInvoiceNumber: numGap,
+    });
+    assert.equal(checkoutRes.status, 201);
+    assert.equal(checkoutRes.body.invoice.invoiceNumber, numGap);
+    createdGapInvId = checkoutRes.body.invoice.id;
+
+    // Sequence must remain gapBase + 3 (did not skip forward)
+    const bizAfter = await prisma.businessProfile.findFirst();
+    assert.equal(bizAfter.invoiceNextNumber, gapBase + 3);
+
+    // Duplicate bill number must be rejected with 409
+    const dupRes = await invoke(checkoutHandler, {
+      customerName: 'Duplicate Check',
+      items: [{ productId: prod.id, productName: prod.name, sku: prod.sku, quantity: 1, unitPrice: 500, mrp: 500, gstRate: 0 }],
+      customInvoiceNumber: numA,
+    });
+    assert.equal(dupRes.status, 409);
+  } finally {
+    await prisma.stockMovement.deleteMany({ where: { productId: prod.id } });
+    if (createdGapInvId) {
+      await prisma.payment.deleteMany({ where: { invoiceId: createdGapInvId } });
+      await prisma.invoiceItem.deleteMany({ where: { invoiceId: createdGapInvId } });
+      await prisma.invoice.delete({ where: { id: createdGapInvId } }).catch(() => {});
+    }
+    await prisma.invoice.deleteMany({ where: { id: { in: [invA.id, invC.id] } } });
+    await prisma.product.delete({ where: { id: prod.id } }).catch(() => {});
+    await prisma.businessProfile.update({
+      where: { id: business.id },
+      data: { invoiceNextNumber: originalNext },
+    });
+  }
+});

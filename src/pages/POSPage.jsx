@@ -83,6 +83,8 @@ export default function POSPage() {
     removeFromCart,
     clearCart,
     editingInvoice,
+    targetInvoiceNumber,
+    setTargetInvoiceNumber,
     businessProfile,
   } = usePOS();
 
@@ -150,6 +152,19 @@ export default function POSPage() {
   const [cashTendered, setCashTendered] = useState('');
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
+  const [missingBillInfo, setMissingBillInfo] = useState({ nextInvoiceNumber: '', missingNumbers: [] });
+
+  useEffect(() => {
+    if (!isCheckoutModalOpen || editingInvoice) return;
+    fetch('/api/pos/missing-invoice-numbers', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setMissingBillInfo(data);
+      })
+      .catch(() => {});
+  }, [isCheckoutModalOpen, editingInvoice, token]);
 
   // Receipt Modal State
   const [completedInvoice, setCompletedInvoice] = useState(null);
@@ -576,6 +591,7 @@ export default function POSPage() {
         invoiceDiscount,
         pricebookId: activePricebook?.id || null,
         pricebookName: activePricebook?.name || null,
+        ...(!isEditing && targetInvoiceNumber ? { customInvoiceNumber: targetInvoiceNumber } : {}),
       };
 
       const endpoint = isEditing
@@ -961,6 +977,30 @@ export default function POSPage() {
               className="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-700 text-stone-200 text-[11px] font-semibold shrink-0 cursor-pointer"
             >
               Cancel Edit
+            </button>
+          </div>
+        )}
+
+        {/* Recreating Deleted Bill Number Banner */}
+        {!editingInvoice && targetInvoiceNumber && (
+          <div className="mb-2.5 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-300 truncate">
+                  Creating Deleted Bill {targetInvoiceNumber}
+                </p>
+                <p className="text-[10px] text-amber-400/80">
+                  This new sale will fill deleted gap #{targetInvoiceNumber}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTargetInvoiceNumber(null)}
+              className="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-700 text-stone-200 text-[11px] font-semibold shrink-0 cursor-pointer"
+            >
+              Use Auto #
             </button>
           </div>
         )}
@@ -1765,6 +1805,61 @@ export default function POSPage() {
                   {cart.length} items • {customer.name}
                 </p>
               </div>
+
+              {/* Optional Deleted / Missing Bill Number Selector */}
+              {!editingInvoice && (missingBillInfo.missingNumbers?.length > 0 || targetInvoiceNumber) && (
+                <div className="p-3 bg-stone-950/90 border border-amber-500/40 rounded-xl space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-amber-400 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Bill Number to Assign
+                    </span>
+                    <span className="text-stone-400 font-mono">
+                      Next auto: {missingBillInfo.nextInvoiceNumber || 'Auto'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setTargetInvoiceNumber(null)}
+                      className={`px-2.5 py-1 rounded-lg font-mono text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        !targetInvoiceNumber
+                          ? 'bg-amber-500 text-stone-950 border-amber-400 font-bold'
+                          : 'bg-stone-900 text-stone-300 border-stone-700 hover:border-stone-500'
+                      }`}
+                    >
+                      Next ({missingBillInfo.nextInvoiceNumber || 'Auto'})
+                    </button>
+                    {(missingBillInfo.missingNumbers || []).slice(0, 10).map((m) => {
+                      const active = targetInvoiceNumber === m.invoiceNumber;
+                      return (
+                        <button
+                          key={m.invoiceNumber}
+                          type="button"
+                          onClick={() => setTargetInvoiceNumber(m.invoiceNumber)}
+                          className={`px-2.5 py-1 rounded-lg font-mono text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-amber-500 text-stone-950 border-amber-400 font-bold'
+                              : 'bg-stone-900 text-amber-300 border-amber-500/40 hover:bg-amber-500/20'
+                          }`}
+                        >
+                          Deleted #{m.invoiceNumber}
+                        </button>
+                      );
+                    })}
+                    {targetInvoiceNumber &&
+                      !(missingBillInfo.missingNumbers || []).some((m) => m.invoiceNumber === targetInvoiceNumber) && (
+                        <button
+                          type="button"
+                          onClick={() => setTargetInvoiceNumber(targetInvoiceNumber)}
+                          className="px-2.5 py-1 rounded-lg font-mono text-[11px] font-bold border bg-amber-500 text-stone-950 border-amber-400"
+                        >
+                          {targetInvoiceNumber}
+                        </button>
+                      )}
+                  </div>
+                </div>
+              )}
 
               {/* Settlement Type (Full vs Partial Payment) */}
               <div>
