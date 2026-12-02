@@ -27,6 +27,7 @@ import {
   CheckCircle2,
   Camera,
   Barcode,
+  Pencil,
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
 import { useAuth } from '../context/AuthContext';
@@ -81,6 +82,7 @@ export default function POSPage() {
     updateItemDiscount,
     removeFromCart,
     clearCart,
+    editingInvoice,
     businessProfile,
   } = usePOS();
 
@@ -106,6 +108,13 @@ export default function POSPage() {
       setIsScannerOpen(true);
     }
   }, [searchParams]);
+
+  // Show cart tab immediately on mobile when an existing invoice is loaded for editing
+  useEffect(() => {
+    if (editingInvoice) {
+      setMobileTab('cart');
+    }
+  }, [editingInvoice?.id]);
 
   // Customer Selection & Search State (F4)
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
@@ -526,9 +535,23 @@ export default function POSPage() {
 
   const handleOpenCheckout = () => {
     if (cart.length === 0) return;
-    setPaymentType('FULL');
-    setPartialAmount(totals.grandTotal.toString());
-    setCashTendered(totals.grandTotal.toString());
+    if (editingInvoice) {
+      setPaymentMethod(editingInvoice.paymentMethod || 'CASH');
+      if (editingInvoice.paymentStatus !== 'PAID' && (editingInvoice.balanceAmount || 0) > 0) {
+        const preservedPaid = Math.min(totals.grandTotal, Math.max(0, editingInvoice.paidAmount || 0));
+        setPaymentType('PARTIAL');
+        setPartialAmount(preservedPaid.toString());
+        setCashTendered(preservedPaid.toString());
+      } else {
+        setPaymentType('FULL');
+        setPartialAmount(totals.grandTotal.toString());
+        setCashTendered(totals.grandTotal.toString());
+      }
+    } else {
+      setPaymentType('FULL');
+      setPartialAmount(totals.grandTotal.toString());
+      setCashTendered(totals.grandTotal.toString());
+    }
     setCheckoutError('');
     setIsCheckoutModalOpen(true);
   };
@@ -538,6 +561,7 @@ export default function POSPage() {
     setCheckoutError('');
     setCheckoutSubmitting(true);
 
+    const isEditing = !!editingInvoice;
     try {
       const payload = {
         customerId: customer.id,
@@ -554,8 +578,12 @@ export default function POSPage() {
         pricebookName: activePricebook?.name || null,
       };
 
-      const res = await fetch('/api/pos/checkout', {
-        method: 'POST',
+      const endpoint = isEditing
+        ? `/api/pos/invoices/${encodeURIComponent(editingInvoice.id)}`
+        : '/api/pos/checkout';
+
+      const res = await fetch(endpoint, {
+        method: isEditing ? 'PUT' : 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
@@ -564,18 +592,20 @@ export default function POSPage() {
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Checkout failed');
+      if (!res.ok) throw new Error(data.error || (isEditing ? 'Invoice update failed' : 'Checkout failed'));
 
-      // 1. Immediate optimistic local stock deduction so UI updates with zero lag
-      const purchased = {};
-      for (const item of cart) {
-        if (item.productId) {
-          purchased[item.productId] = (purchased[item.productId] || 0) + item.quantity;
+      // 1. Immediate optimistic local stock deduction on new sale so UI updates with zero lag
+      if (!isEditing) {
+        const purchased = {};
+        for (const item of cart) {
+          if (item.productId) {
+            purchased[item.productId] = (purchased[item.productId] || 0) + item.quantity;
+          }
         }
+        setSearchResults((prev) =>
+          prev.map((p) => (purchased[p.id] ? { ...p, currentStock: p.currentStock - purchased[p.id] } : p))
+        );
       }
-      setSearchResults((prev) =>
-        prev.map((p) => (purchased[p.id] ? { ...p, currentStock: p.currentStock - purchased[p.id] } : p))
-      );
 
       setCompletedInvoice(data.invoice);
       setIsCheckoutModalOpen(false);
@@ -911,6 +941,30 @@ export default function POSPage() {
             {cart.reduce((s, it) => s + it.quantity, 0)} items
           </span>
         </div>
+        {/* Editing Existing Invoice Banner */}
+        {editingInvoice && (
+          <div className="mb-2.5 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Pencil className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-300 truncate">
+                  Editing Bill {editingInvoice.invoiceNumber}
+                </p>
+                <p className="text-[10px] text-amber-400/80 font-mono">
+                  Original: ₹{(editingInvoice.grandTotal || 0).toFixed(2)} ({editingInvoice.paymentStatus})
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={clearCart}
+              className="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 border border-stone-700 text-stone-200 text-[11px] font-semibold shrink-0 cursor-pointer"
+            >
+              Cancel Edit
+            </button>
+          </div>
+        )}
+
         {/* Customer Header Selector (F4) */}
         <div className="pb-3 border-b border-stone-800 flex items-center justify-between gap-2">
           <div
@@ -1257,7 +1311,7 @@ export default function POSPage() {
             disabled={cart.length === 0}
             className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-stone-950 font-bold text-sm tracking-wide transition-all shadow-lg shadow-amber-950/50 flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
           >
-            <span>Proceed to Checkout (F8)</span>
+            <span>{editingInvoice ? `Save & Update Bill ${editingInvoice.invoiceNumber} (F8)` : 'Proceed to Checkout (F8)'}</span>
           </button>
         </div>
       </div>
@@ -1682,7 +1736,9 @@ export default function POSPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto">
           <div className="bg-stone-900 border border-stone-800 rounded-2xl w-full max-w-lg shadow-2xl p-6 my-6">
             <div className="flex items-center justify-between pb-3 border-b border-stone-800">
-              <h3 className="font-serif font-bold text-lg text-stone-100">POS Checkout & Payment</h3>
+              <h3 className="font-serif font-bold text-lg text-stone-100">
+                {editingInvoice ? `Update Bill ${editingInvoice.invoiceNumber}` : 'POS Checkout & Payment'}
+              </h3>
               <button
                 onClick={() => setIsCheckoutModalOpen(false)}
                 className="p-1.5 text-stone-400 hover:text-stone-200 rounded-lg"
@@ -1932,7 +1988,11 @@ export default function POSPage() {
                   className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs tracking-wide transition-all shadow-lg shadow-amber-950/50 disabled:opacity-50 cursor-pointer"
                 >
                   {checkoutSubmitting
-                    ? 'Recording Sale...'
+                    ? (editingInvoice ? 'Updating Bill...' : 'Recording Sale...')
+                    : editingInvoice
+                    ? (activeBalanceDue > 0
+                        ? `Save Updated Bill (₹${activePaidAmount.toFixed(2)} Paid • ₹${activeBalanceDue.toFixed(2)} Due)`
+                        : `Save & Print Updated Bill ${editingInvoice.invoiceNumber} (Enter)`)
                     : activeBalanceDue > 0
                     ? `Complete Bill (₹${activePaidAmount.toFixed(2)} Paid • ₹${activeBalanceDue.toFixed(2)} Due)`
                     : 'Complete & Print Invoice (Enter)'}

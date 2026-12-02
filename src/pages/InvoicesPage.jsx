@@ -13,12 +13,15 @@ import {
   RefreshCw,
   Clock,
   Sparkles,
+  Pencil,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { usePOS } from '../context/POSContext';
 import ReceiptModal from '../components/pos/ReceiptModal';
 
 export default function InvoicesPage() {
   const { token, user } = useAuth();
+  const { loadInvoiceIntoCart } = usePOS();
   const navigate = useNavigate();
 
   const [invoices, setInvoices] = useState([]);
@@ -79,6 +82,11 @@ export default function InvoicesPage() {
   const handleSearchSubmit = (e) => {
     e.preventDefault();
     fetchInvoices();
+  };
+
+  const handleEditInvoice = (inv) => {
+    loadInvoiceIntoCart(inv);
+    navigate('/pos');
   };
 
   const handleDeleteInvoice = async () => {
@@ -338,6 +346,17 @@ export default function InvoicesPage() {
 
                       <button
                         type="button"
+                        onClick={() => handleEditInvoice(inv)}
+                        disabled={isReturned}
+                        title={isReturned ? 'Cannot edit invoice with returns' : 'Edit Bill'}
+                        className="py-2 px-3 rounded-xl bg-stone-900 border border-stone-800 text-stone-300 hover:text-amber-400 text-xs font-semibold transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Edit</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => navigate('/returns')}
                         className="py-2 px-3 rounded-xl bg-stone-900 border border-stone-800 text-stone-300 hover:text-emerald-400 text-xs font-semibold transition-colors flex items-center gap-1 cursor-pointer"
                       >
@@ -464,6 +483,17 @@ export default function InvoicesPage() {
                             className="p-1.5 rounded-lg bg-stone-950 hover:bg-stone-800 text-stone-300 hover:text-amber-400 border border-stone-800 transition-colors"
                           >
                             <Printer className="w-3.5 h-3.5" />
+                          </button>
+
+                          {/* Edit Invoice */}
+                          <button
+                            type="button"
+                            onClick={() => handleEditInvoice(inv)}
+                            disabled={isReturned}
+                            title={isReturned ? 'Cannot edit invoice with returns' : 'Edit Bill / Modify Items & Customer'}
+                            className="p-1.5 rounded-lg bg-stone-950 hover:bg-stone-800 text-stone-300 hover:text-amber-400 border border-stone-800 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
                           </button>
 
                           {/* Sales Return */}

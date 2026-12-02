@@ -18,6 +18,7 @@ export function POSProvider({ children }) {
     pricebook: null,
   });
   const [invoiceDiscount, setInvoiceDiscount] = useState(0);
+  const [editingInvoice, setEditingInvoice] = useState(null);
   const [businessProfile, setBusinessProfile] = useState(null);
   const [pricebooks, setPricebooks] = useState([]);
   const [activePricebook, setActivePricebook] = useState(null);
@@ -164,6 +165,7 @@ export function POSProvider({ children }) {
   const clearCart = () => {
     setCart([]);
     setInvoiceDiscount(0);
+    setEditingInvoice(null);
     const def = pricebooks.find((p) => p.isDefault) || pricebooks.find((p) => p.code === 'RETAIL') || null;
     if (def) setActivePricebook(def);
     setCustomer({
@@ -179,50 +181,77 @@ export function POSProvider({ children }) {
     });
   };
 
-  const loadEstimateIntoCart = useCallback(
-    (estimate) => {
-      if (!estimate) return;
+  const hydrateFromDocument = useCallback(
+    (doc) => {
       setCustomer({
-        id: estimate.customerId || null,
-        name: estimate.customerName || 'Walk-in Retail Customer',
-        mobile: estimate.customerMobile || '',
-        gstin: estimate.customerGstin || '',
+        id: doc.customerId || null,
+        name: doc.customerName || 'Walk-in Retail Customer',
+        mobile: doc.customerMobile || '',
+        gstin: doc.customerGstin || '',
         state:
-          estimate.customer?.state ||
-          (estimate.placeOfSupply?.includes('-') ? estimate.placeOfSupply.split('-')[1] : 'Gujarat'),
+          doc.customer?.state ||
+          (doc.placeOfSupply?.includes('-') ? doc.placeOfSupply.split('-')[1] : 'Gujarat'),
         stateCode:
-          estimate.customer?.stateCode ||
-          (estimate.placeOfSupply?.includes('-') ? estimate.placeOfSupply.split('-')[0] : '24'),
-        customerType: estimate.customer?.customerType || 'RETAIL',
-        pricebookId: estimate.pricebookId || null,
+          doc.customer?.stateCode ||
+          (doc.placeOfSupply?.includes('-') ? doc.placeOfSupply.split('-')[0] : '24'),
+        customerType: doc.customer?.customerType || 'RETAIL',
+        pricebookId: doc.pricebookId || null,
       });
 
-      if (estimate.pricebookId && pricebooks.length > 0) {
-        const pb = pricebooks.find((p) => p.id === estimate.pricebookId);
+      if (doc.pricebookId && pricebooks.length > 0) {
+        const pb = pricebooks.find((p) => p.id === doc.pricebookId);
         if (pb) setActivePricebook(pb);
       }
 
-      setInvoiceDiscount(estimate.discountTotal || 0);
-      if (estimate.items && Array.isArray(estimate.items)) {
-        setCart(
-          estimate.items.map((item) => ({
-            productId: item.productId,
-            productName: item.productName,
-            sku: item.sku,
-            barcode: item.product?.barcode || '',
-            imageUrl: item.product?.imageUrl || item.imageUrl || null,
-            hsnCode: item.hsnCode || '9701',
-            unitPrice: item.unitPrice,
-            mrp: item.mrp || item.unitPrice,
-            quantity: item.quantity,
-            discountAmount: item.discountAmount || 0,
-            gstRate: item.taxRate !== undefined ? item.taxRate : 0,
-            isTaxInclusive: false,
-          }))
-        );
-      }
+      const itemsList = Array.isArray(doc.items) ? doc.items : [];
+      const itemDiscountsSum = itemsList.reduce((sum, it) => sum + (parseFloat(it.discountAmount) || 0), 0);
+      setInvoiceDiscount(Math.max(0, (doc.discountTotal || 0) - itemDiscountsSum));
+
+      setCart(
+        itemsList.map((item) => ({
+          productId: item.productId || item.id,
+          productName: item.productName,
+          sku: item.sku,
+          barcode: item.product?.barcode || '',
+          imageUrl: item.product?.imageUrl || item.imageUrl || null,
+          hsnCode: item.hsnCode || '9701',
+          unitPrice: item.unitPrice,
+          mrp: item.mrp || item.unitPrice,
+          quantity: item.quantity,
+          discountAmount: item.discountAmount || 0,
+          gstRate: item.taxRate !== undefined ? item.taxRate : 0,
+          isTaxInclusive: false,
+        }))
+      );
     },
     [pricebooks]
+  );
+
+  const loadEstimateIntoCart = useCallback(
+    (estimate) => {
+      if (!estimate) return;
+      setEditingInvoice(null);
+      hydrateFromDocument(estimate);
+    },
+    [hydrateFromDocument]
+  );
+
+  const loadInvoiceIntoCart = useCallback(
+    (invoice) => {
+      if (!invoice) return;
+      setEditingInvoice({
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        paymentMethod: invoice.paymentMethod || 'CASH',
+        paymentStatus: invoice.paymentStatus || 'PAID',
+        paidAmount: invoice.paidAmount || 0,
+        balanceAmount: invoice.balanceAmount || 0,
+        grandTotal: invoice.grandTotal || 0,
+        notes: invoice.notes || '',
+      });
+      hydrateFromDocument(invoice);
+    },
+    [hydrateFromDocument]
   );
 
   // Hardware Barcode Scanner Keystroke Buffer Listener
@@ -303,6 +332,8 @@ export function POSProvider({ children }) {
         removeFromCart,
         clearCart,
         loadEstimateIntoCart,
+        editingInvoice,
+        loadInvoiceIntoCart,
         businessProfile,
       }}
     >

@@ -457,3 +457,144 @@ test('DELETE /api/pos/invoices/:id - permanently deletes invoice, restores stock
     });
   }
 });
+
+test('PUT /api/pos/invoices/:id - edits bill items, reconciles net stock delta, payments, and customer balance', async () => {
+  const posRouter = require('../src/routes/pos.routes');
+  const editRoute = posRouter.stack.find((s) => s.route && s.route.path === '/invoices/:id' && s.route.methods.put);
+  assert.ok(editRoute, 'PUT /invoices/:id route handler must exist');
+  const editHandler = editRoute.route.stack[editRoute.route.stack.length - 1].handle;
+
+  const stamp = Date.now();
+  const business = await prisma.businessProfile.findFirst();
+  const customerA = await prisma.customer.create({
+    data: { name: `Edit Cust A ${stamp}`, mobile: `999${String(stamp).slice(-7)}`, currentBalance: 500 },
+  });
+  const customerB = await prisma.customer.create({
+    data: { name: `Edit Cust B ${stamp}`, mobile: `888${String(stamp).slice(-7)}`, currentBalance: 0 },
+  });
+  const prod1 = await prisma.product.create({
+    data: {
+      name: `Edit Lamp ${stamp}`,
+      sku: `SP-ED1-${stamp}`,
+      barcode: `8908011${String(stamp).slice(-6)}`,
+      sellingPrice: 1000,
+      purchasePrice: 500,
+      mrp: 1000,
+      currentStock: 8, // 10 - 2 already sold on original bill
+    },
+  });
+  const prod2 = await prisma.product.create({
+    data: {
+      name: `Edit Vase ${stamp}`,
+      sku: `SP-ED2-${stamp}`,
+      barcode: `8908022${String(stamp).slice(-6)}`,
+      sellingPrice: 500,
+      purchasePrice: 250,
+      mrp: 500,
+      currentStock: 10,
+    },
+  });
+
+  // Original invoice: Cust A bought 2 x prod1 (2000), paid 1500, balance 500
+  const invoice = await prisma.invoice.create({
+    data: {
+      invoiceNumber: `CA-EDIT-${stamp}`,
+      customerId: customerA.id,
+      customerName: customerA.name,
+      customerMobile: customerA.mobile,
+      subtotal: 2000,
+      grandTotal: 2000,
+      paidAmount: 1500,
+      balanceAmount: 500,
+      paymentStatus: 'PARTIAL',
+      paymentMethod: 'CASH',
+      items: {
+        create: [
+          {
+            productId: prod1.id,
+            productName: prod1.name,
+            sku: prod1.sku,
+            hsnCode: '9701',
+            quantity: 2,
+            unitPrice: 1000,
+            mrp: 1000,
+            taxRate: 0,
+            taxableAmount: 2000,
+            totalAmount: 2000,
+          },
+        ],
+      },
+      payments: {
+        create: [{ customerId: customerA.id, type: 'RECEIPT', paymentMethod: 'CASH', amount: 1500 }],
+      },
+    },
+  });
+
+  const callEdit = (id, body) =>
+    new Promise((resolve) => {
+      let statusCode = 200;
+      const req = {
+        params: { id },
+        body,
+        user: { name: 'Admin Tester', role: 'ADMIN' },
+        logAudit: () => {},
+      };
+      const res = {
+        status(code) {
+          statusCode = code;
+          return this;
+        },
+        json(data) {
+          resolve({ status: statusCode, body: data });
+        },
+      };
+      editHandler(req, res);
+    });
+
+  try {
+    // Edit bill: switch customer to B, reduce prod1 qty 2 -> 1 (restores 1), add 3 x prod2 (deducts 3)
+    // New grandTotal = 1*1000 + 3*500 = 2500; paidAmount = 2000 -> balanceAmount = 500
+    const editRes = await callEdit(invoice.id, {
+      customerId: customerB.id,
+      customerName: customerB.name,
+      customerMobile: customerB.mobile,
+      customerStateCode: business?.stateCode || '24',
+      items: [
+        { productId: prod1.id, productName: prod1.name, sku: prod1.sku, quantity: 1, unitPrice: 1000, mrp: 1000, gstRate: 0 },
+        { productId: prod2.id, productName: prod2.name, sku: prod2.sku, quantity: 3, unitPrice: 500, mrp: 500, gstRate: 0 },
+      ],
+      paymentMethod: 'UPI',
+      paidAmount: 2000,
+      invoiceDiscount: 0,
+    });
+
+    assert.equal(editRes.status, 200);
+    assert.equal(editRes.body.success, true);
+    assert.equal(editRes.body.invoice.invoiceNumber, `CA-EDIT-${stamp}`);
+    assert.equal(editRes.body.invoice.grandTotal, 2500);
+    assert.equal(editRes.body.invoice.paidAmount, 2000);
+    assert.equal(editRes.body.invoice.balanceAmount, 500);
+    assert.equal(editRes.body.invoice.paymentStatus, 'PARTIAL');
+    assert.equal(editRes.body.invoice.paymentMethod, 'UPI');
+    assert.equal(editRes.body.invoice.items.length, 2);
+
+    // Stock checks: prod1 restored +1 (8 -> 9), prod2 deducted -3 (10 -> 7)
+    const p1After = await prisma.product.findUnique({ where: { id: prod1.id } });
+    const p2After = await prisma.product.findUnique({ where: { id: prod2.id } });
+    assert.equal(p1After.currentStock, 9);
+    assert.equal(p2After.currentStock, 7);
+
+    // Customer balance checks: customerA decremented 500 -> 0, customerB incremented +500
+    const custAAfter = await prisma.customer.findUnique({ where: { id: customerA.id } });
+    const custBAfter = await prisma.customer.findUnique({ where: { id: customerB.id } });
+    assert.equal(custAAfter.currentBalance, 0);
+    assert.equal(custBAfter.currentBalance, 500);
+  } finally {
+    await prisma.stockMovement.deleteMany({ where: { productId: { in: [prod1.id, prod2.id] } } });
+    await prisma.payment.deleteMany({ where: { invoiceId: invoice.id } });
+    await prisma.invoiceItem.deleteMany({ where: { invoiceId: invoice.id } });
+    await prisma.invoice.delete({ where: { id: invoice.id } }).catch(() => {});
+    await prisma.product.deleteMany({ where: { id: { in: [prod1.id, prod2.id] } } });
+    await prisma.customer.deleteMany({ where: { id: { in: [customerA.id, customerB.id] } } });
+  }
+});

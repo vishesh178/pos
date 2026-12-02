@@ -99,6 +99,34 @@ router.post('/calculate', async (req, res) => {
   }
 });
 
+async function resolveCheckoutCustomer(tx, { customerId, customerName, customerMobile, customerGstin, customerState, customerStateCode }, business) {
+  let resolvedCustomerId = customerId || null;
+  const finalCustomerName = customerName && customerName.trim() ? customerName.trim() : 'Walk-in Retail Customer';
+  const cStateCode = customerStateCode || (business ? business.stateCode : '24');
+
+  if (!resolvedCustomerId && customerMobile && customerMobile.trim()) {
+    const existingCust = await tx.customer.findFirst({
+      where: { mobile: customerMobile.trim() },
+    });
+    if (existingCust) {
+      resolvedCustomerId = existingCust.id;
+    } else {
+      const newCust = await tx.customer.create({
+        data: {
+          name: finalCustomerName,
+          mobile: customerMobile.trim(),
+          gstin: customerGstin ? customerGstin.trim() : null,
+          state: customerState || (business ? business.state : 'Gujarat'),
+          stateCode: cStateCode,
+        },
+      });
+      resolvedCustomerId = newCust.id;
+    }
+  }
+
+  return { resolvedCustomerId, finalCustomerName, cStateCode };
+}
+
 // POST /api/pos/checkout - Atomic POS Checkout with Transactional Outbox
 router.post('/checkout', authenticateToken, requireRole(['ADMIN', 'MANAGER', 'BILLING']), async (req, res) => {
   try {
@@ -154,28 +182,11 @@ router.post('/checkout', authenticateToken, requireRole(['ADMIN', 'MANAGER', 'BI
       }
 
       // 2. Resolve or create customer
-      let resolvedCustomerId = customerId || null;
-      const finalCustomerName = customerName && customerName.trim() ? customerName.trim() : 'Walk-in Retail Customer';
-
-      if (!resolvedCustomerId && customerMobile && customerMobile.trim()) {
-        const existingCust = await tx.customer.findFirst({
-          where: { mobile: customerMobile.trim() },
-        });
-        if (existingCust) {
-          resolvedCustomerId = existingCust.id;
-        } else {
-          const newCust = await tx.customer.create({
-            data: {
-              name: finalCustomerName,
-              mobile: customerMobile.trim(),
-              gstin: customerGstin ? customerGstin.trim() : null,
-              state: customerState || (business ? business.state : 'Gujarat'),
-              stateCode: cStateCode,
-            },
-          });
-          resolvedCustomerId = newCust.id;
-        }
-      }
+      const { resolvedCustomerId, finalCustomerName } = await resolveCheckoutCustomer(
+        tx,
+        { customerId, customerName, customerMobile, customerGstin, customerState, customerStateCode: cStateCode },
+        business
+      );
 
       // 3. Create Invoice record
       const newInvoice = await tx.invoice.create({
@@ -479,6 +490,270 @@ router.get('/invoices/:id', async (req, res) => {
   } catch (err) {
     console.error('Fetch invoice details error:', err);
     res.status(500).json({ error: 'Failed to retrieve invoice.' });
+  }
+});
+
+// PUT /api/pos/invoices/:id - Edit an already created invoice atomically (reconciles stock, payments & customer balance)
+router.put('/invoices/:id', authenticateToken, requireRole(['ADMIN', 'MANAGER', 'BILLING']), async (req, res) => {
+  try {
+    const rawId = (req.params.id || '').trim();
+    if (!rawId) {
+      return res.status(400).json({ error: 'Invoice ID is required.' });
+    }
+
+    const {
+      customerId,
+      customerName,
+      customerMobile,
+      customerGstin,
+      customerState,
+      customerStateCode,
+      items,
+      paymentMethod,
+      paidAmount,
+      invoiceDiscount,
+      pricebookId,
+      pricebookName,
+      notes,
+    } = req.body;
+
+    if (!items || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Invoice must contain at least one item.' });
+    }
+
+    const existing = await prisma.invoice.findFirst({
+      where: { OR: [{ id: rawId }, { invoiceNumber: rawId }] },
+      include: {
+        items: true,
+        payments: true,
+        salesReturns: { include: { items: true } },
+      },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ error: `Invoice "${rawId}" not found.` });
+    }
+
+    if (existing.status === 'RETURNED' || (existing.salesReturns && existing.salesReturns.length > 0)) {
+      return res.status(400).json({
+        error: `Invoice ${existing.invoiceNumber} already has sales returns / credit notes and cannot be edited.`,
+      });
+    }
+
+    const business = await prisma.businessProfile.findFirst();
+    const businessStateCode = business ? business.stateCode : '24';
+    const fallbackStateCode = existing.placeOfSupply?.includes('-') ? existing.placeOfSupply.split('-')[0] : businessStateCode;
+    const cStateCode = customerStateCode || fallbackStateCode || businessStateCode;
+
+    const calc = calculateInvoiceTotals(items, {
+      businessStateCode,
+      customerStateCode: cStateCode,
+      invoiceDiscount: invoiceDiscount || 0,
+    });
+
+    const isInterState = businessStateCode !== cStateCode;
+    const rawPaid = paidAmount !== undefined ? parseFloat(paidAmount) : existing.paidAmount;
+    const finalPaid = isNaN(rawPaid) ? 0 : Math.max(0, rawPaid);
+    const balanceAmount = Math.max(0, calc.grandTotal - finalPaid);
+    const paymentStatus = balanceAmount === 0 ? 'PAID' : finalPaid > 0 ? 'PARTIAL' : 'UNPAID';
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const { resolvedCustomerId, finalCustomerName } = await resolveCheckoutCustomer(
+        tx,
+        { customerId, customerName, customerMobile, customerGstin, customerState, customerStateCode: cStateCode },
+        business
+      );
+
+      // 1. Reconcile inventory via net sold-quantity delta per productId
+      const oldQtyByProd = new Map();
+      for (const oldItem of existing.items) {
+        if (!oldItem.productId) continue;
+        oldQtyByProd.set(oldItem.productId, (oldQtyByProd.get(oldItem.productId) || 0) + (parseFloat(oldItem.quantity) || 0));
+      }
+
+      const newQtyByProd = new Map();
+      for (const newItem of calc.items) {
+        if (!newItem.productId) continue;
+        newQtyByProd.set(newItem.productId, (newQtyByProd.get(newItem.productId) || 0) + (parseFloat(newItem.quantity) || 0));
+      }
+
+      const touchedProductIds = new Set([...oldQtyByProd.keys(), ...newQtyByProd.keys()]);
+      for (const pid of touchedProductIds) {
+        const soldDelta = (newQtyByProd.get(pid) || 0) - (oldQtyByProd.get(pid) || 0);
+        if (soldDelta === 0) continue;
+
+        const product = await tx.product.findUnique({ where: { id: pid } });
+        if (!product) continue;
+
+        const newStock = product.currentStock - soldDelta;
+        await tx.product.update({
+          where: { id: pid },
+          data: { currentStock: newStock },
+        });
+
+        await tx.stockMovement.create({
+          data: {
+            productId: pid,
+            type: soldDelta > 0 ? 'SALE' : 'ADJUSTMENT_INWARD',
+            quantity: -soldDelta,
+            unitCost: product.purchasePrice,
+            balanceAfter: newStock,
+            referenceType: 'INVOICE_EDIT',
+            referenceId: existing.invoiceNumber,
+            notes:
+              soldDelta > 0
+                ? `Edited invoice ${existing.invoiceNumber}: added ${soldDelta} unit(s)`
+                : `Edited invoice ${existing.invoiceNumber}: restored ${Math.abs(soldDelta)} unit(s)`,
+            createdBy: req.user?.name || 'Admin',
+          },
+        });
+      }
+
+      // 2. Replace invoice line items (verify productId still exists to satisfy FK)
+      await tx.invoiceItem.deleteMany({ where: { invoiceId: existing.id } });
+      for (const item of calc.items) {
+        let validProductId = null;
+        if (item.productId) {
+          const existsProd = await tx.product.findUnique({ where: { id: item.productId }, select: { id: true } });
+          if (existsProd) validProductId = existsProd.id;
+        }
+        await tx.invoiceItem.create({
+          data: {
+            invoiceId: existing.id,
+            productId: validProductId,
+            productName: item.name || item.productName,
+            sku: item.sku || 'GEN',
+            hsnCode: item.hsnCode || '9701',
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            mrp: item.mrp || item.unitPrice,
+            discountAmount: item.discountAmount,
+            taxRate: item.gstRate,
+            taxableAmount: item.taxableAmount,
+            cgstAmount: item.cgstAmount,
+            sgstAmount: item.sgstAmount,
+            igstAmount: item.igstAmount,
+            totalAmount: item.totalAmount,
+          },
+        });
+      }
+
+      // 3. Reconcile payment records
+      const receiptPayments = (existing.payments || []).filter((p) => p.type === 'RECEIPT');
+      const oldReceiptSum = receiptPayments.reduce((s, p) => s + (p.amount || 0), 0);
+      const nextMethod = paymentMethod || existing.paymentMethod || 'CASH';
+
+      if (receiptPayments.length <= 1) {
+        await tx.payment.deleteMany({ where: { invoiceId: existing.id, type: 'RECEIPT' } });
+        if (finalPaid > 0) {
+          await tx.payment.create({
+            data: {
+              customerId: resolvedCustomerId,
+              invoiceId: existing.id,
+              type: 'RECEIPT',
+              paymentMethod: nextMethod,
+              amount: finalPaid,
+              notes: `POS billing receipt for edited invoice ${existing.invoiceNumber}`,
+            },
+          });
+        }
+      } else {
+        if (resolvedCustomerId !== existing.customerId) {
+          await tx.payment.updateMany({
+            where: { invoiceId: existing.id, type: 'RECEIPT' },
+            data: { customerId: resolvedCustomerId },
+          });
+        }
+        const paidDelta = Math.round((finalPaid - oldReceiptSum) * 100) / 100;
+        if (Math.abs(paidDelta) > 0.001) {
+          await tx.payment.create({
+            data: {
+              customerId: resolvedCustomerId,
+              invoiceId: existing.id,
+              type: paidDelta > 0 ? 'RECEIPT' : 'REFUND',
+              paymentMethod: nextMethod,
+              amount: paidDelta,
+              notes: `Payment adjustment on editing invoice ${existing.invoiceNumber}`,
+            },
+          });
+        }
+      }
+
+      // 4. Reconcile customer outstanding balance
+      if (existing.customerId && resolvedCustomerId && existing.customerId === resolvedCustomerId) {
+        const balanceDelta = balanceAmount - (existing.balanceAmount || 0);
+        if (Math.abs(balanceDelta) > 0.001) {
+          await tx.customer.update({
+            where: { id: resolvedCustomerId },
+            data: { currentBalance: { increment: balanceDelta } },
+          });
+        }
+      } else {
+        if (existing.customerId && existing.balanceAmount > 0) {
+          await tx.customer.update({
+            where: { id: existing.customerId },
+            data: { currentBalance: { decrement: existing.balanceAmount } },
+          });
+        }
+        if (resolvedCustomerId && balanceAmount > 0) {
+          await tx.customer.update({
+            where: { id: resolvedCustomerId },
+            data: { currentBalance: { increment: balanceAmount } },
+          });
+        }
+      }
+
+      // 5. Update Invoice header
+      return tx.invoice.update({
+        where: { id: existing.id },
+        data: {
+          customerId: resolvedCustomerId,
+          customerName: finalCustomerName,
+          customerMobile: customerMobile ? customerMobile.trim() : null,
+          customerGstin: customerGstin ? customerGstin.trim() : null,
+          placeOfSupply: `${cStateCode}-${customerState || (business ? business.state : 'Gujarat')}`,
+          isInterState,
+          pricebookId: pricebookId !== undefined ? pricebookId : existing.pricebookId,
+          pricebookName: pricebookName !== undefined ? pricebookName : existing.pricebookName,
+          subtotal: calc.subtotal,
+          discountTotal: calc.discountTotal,
+          taxTotal: calc.taxTotal,
+          cgstTotal: calc.cgstTotal,
+          sgstTotal: calc.sgstTotal,
+          igstTotal: calc.igstTotal,
+          roundOff: calc.roundOff,
+          grandTotal: calc.grandTotal,
+          paidAmount: finalPaid,
+          balanceAmount,
+          paymentStatus,
+          paymentMethod: nextMethod,
+          notes: notes !== undefined ? (notes ? notes.trim() : null) : existing.notes,
+        },
+        include: {
+          items: true,
+          payments: true,
+          customer: true,
+        },
+      });
+    });
+
+    if (req.logAudit) {
+      req.logAudit('EDIT_INVOICE', 'INVOICE', existing.id, {
+        invoiceNumber: existing.invoiceNumber,
+        previousTotal: existing.grandTotal,
+        newTotal: updated.grandTotal,
+        itemsCount: updated.items.length,
+      });
+    }
+
+    res.json({
+      success: true,
+      invoice: updated,
+      businessProfile: business,
+    });
+  } catch (err) {
+    console.error('Edit invoice error:', err);
+    res.status(500).json({ error: 'Failed to update invoice: ' + err.message });
   }
 });
 
