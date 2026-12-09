@@ -5,6 +5,7 @@ const prisma = require('../prisma');
 const { authenticateToken, requireRole, optionalAuth } = require('../middleware/auth');
 const { generateSku, generateSmartSku, isSmartSku, generateEan13Barcode, isValidEan13 } = require('../utils/barcode');
 const { generateCatalogPdf } = require('../utils/catalogPdf');
+const { pushZeroMrpLast, findProductsZeroMrpLast } = require('../utils/productSort');
 
 const router = express.Router();
 
@@ -240,7 +241,7 @@ router.get('/', optionalAuth, async (req, res) => {
 
       const [total, products] = await Promise.all([
         prisma.product.count({ where }),
-        prisma.product.findMany({
+        findProductsZeroMrpLast(prisma, {
           where,
           include: {
             category: { select: { id: true, name: true } },
@@ -265,7 +266,7 @@ router.get('/', optionalAuth, async (req, res) => {
       });
     }
 
-    let products = await prisma.product.findMany({
+    const products = await findProductsZeroMrpLast(prisma, {
       where,
       include: {
         category: { select: { id: true, name: true } },
@@ -305,7 +306,7 @@ router.get('/wholesale-catalog', async (req, res) => {
       }
     }
 
-    const items = await prisma.product.findMany({
+    const rawItems = await prisma.product.findMany({
       where,
       select: {
         id: true,
@@ -328,6 +329,7 @@ router.get('/wholesale-catalog', async (req, res) => {
         { name: 'asc' },
       ],
     });
+    const items = pushZeroMrpLast(rawItems);
 
     const business = await prisma.businessProfile.findFirst();
 
@@ -414,11 +416,13 @@ const handleCatalogPdf = async (req, res) => {
       orderBy: { name: 'asc' },
     });
 
-    // If specific productIds were requested, preserve that exact selection order
+    // If specific productIds were requested, preserve that exact selection order; otherwise push 0 MRP last
     let sortedProducts = products;
     if (productIds.length > 0) {
       const idMap = new Map(products.map((p) => [p.id, p]));
       sortedProducts = productIds.map((id) => idMap.get(id)).filter(Boolean);
+    } else {
+      sortedProducts = pushZeroMrpLast(products);
     }
 
     const bizProfile = await prisma.businessProfile.findFirst();
@@ -898,11 +902,12 @@ router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER'])
           continue;
         }
 
-        // Check Barcode duplicate
-        const dupBarcode = await prisma.product.findUnique({ where: { barcode } });
-        if (dupBarcode) {
+        // Check Barcode duplicate (loop until unique barcode found)
+        let attempts = 0;
+        while (attempts < 100 && (await prisma.product.findUnique({ where: { barcode }, select: { id: true } }))) {
           barcodeSeq = (barcodeSeq + 1000) % 89999 + 1;
           barcode = generateEan13Barcode(barcodeSeq);
+          attempts++;
         }
 
         const prod = await prisma.product.create({
@@ -974,10 +979,11 @@ router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER'])
 // GET /api/products/export/csv - Export all products as CSV
 router.get('/export/csv', optionalAuth, async (req, res) => {
   try {
-    const products = await prisma.product.findMany({
+    const rawProducts = await prisma.product.findMany({
       include: { category: true },
       orderBy: { name: 'asc' },
     });
+    const products = pushZeroMrpLast(rawProducts);
 
     const isAdmin = req.user && req.user.role === 'ADMIN';
 

@@ -723,8 +723,13 @@ export default function POSPage() {
       list = searchResults.filter((p) => p.categoryId === activeCategory);
     }
 
-    // Available products (> 0 in stock) show up first, highest stock first
+    // Priced products (> 0 MRP) always before 0-MRP products; then in-stock & highest stock first
     return [...list].sort((a, b) => {
+      const aZeroMrp = !((parseFloat(a.mrp) || 0) > 0);
+      const bZeroMrp = !((parseFloat(b.mrp) || 0) > 0);
+      if (aZeroMrp !== bZeroMrp) {
+        return aZeroMrp ? 1 : -1;
+      }
       const aStock = parseFloat(a.currentStock) || 0;
       const bStock = parseFloat(b.currentStock) || 0;
       const aInStock = aStock > 0 ? 1 : 0;

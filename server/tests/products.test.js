@@ -288,3 +288,71 @@ test('Products bulk import: check-duplicates flags existing items and bulk-impor
     await prisma.product.deleteMany({ where: { sku: { in: [existingSku, newSku] } } });
   }
 });
+
+test('Products sorting: 0 MRP products are placed at the end across products API and POS search', async () => {
+  const productsRoutes = require('../src/routes/products.routes');
+  const posRoutes = require('../src/routes/pos.routes');
+  const stamp = Date.now();
+  const tag = `MRP0TST${stamp}`;
+
+  const pricedSku = `SP-${tag}-P1`;
+  const zeroSku = `SP-${tag}-Z0`;
+
+  const pricedProd = await prisma.product.create({
+    data: {
+      name: `${tag} Priced Item`,
+      sku: pricedSku,
+      barcode: `8908077${String(stamp).slice(-6)}`,
+      sellingPrice: 1500,
+      mrp: 1500,
+      currentStock: 1,
+    },
+  });
+
+  // Created slightly later AND higher stock so createdAt/stock sorting alone would put it first
+  await new Promise((r) => setTimeout(r, 15));
+  const zeroProd = await prisma.product.create({
+    data: {
+      name: `${tag} Zero MRP Item`,
+      sku: zeroSku,
+      barcode: `8908078${String(stamp).slice(-6)}`,
+      sellingPrice: 0,
+      mrp: 0,
+      currentStock: 50,
+    },
+  });
+
+  try {
+    // 1. Paginated GET /api/products boundary check (limit=1 across page 1 and page 2)
+    const page1 = await invokeRoute(productsRoutes, {
+      method: 'GET',
+      path: '/',
+      query: { search: tag, page: '1', limit: '1' },
+    });
+    assert.equal(page1.status, 200);
+    assert.equal(page1.json.products.length, 1);
+    assert.equal(page1.json.products[0].id, pricedProd.id);
+
+    const page2 = await invokeRoute(productsRoutes, {
+      method: 'GET',
+      path: '/',
+      query: { search: tag, page: '2', limit: '1' },
+    });
+    assert.equal(page2.status, 200);
+    assert.equal(page2.json.products.length, 1);
+    assert.equal(page2.json.products[0].id, zeroProd.id);
+
+    // 2. POS search places priced item before higher-stock 0-MRP item
+    const posRes = await invokeRoute(posRoutes, {
+      method: 'GET',
+      path: '/search',
+      query: { q: tag },
+    });
+    assert.equal(posRes.status, 200);
+    assert.equal(posRes.json.length, 2);
+    assert.equal(posRes.json[0].id, pricedProd.id);
+    assert.equal(posRes.json[1].id, zeroProd.id);
+  } finally {
+    await prisma.product.deleteMany({ where: { id: { in: [pricedProd.id, zeroProd.id] } } });
+  }
+});

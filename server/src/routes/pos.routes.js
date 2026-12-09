@@ -2,6 +2,7 @@ const express = require('express');
 const prisma = require('../prisma');
 const { authenticateToken, requireRole, optionalAuth } = require('../middleware/auth');
 const { calculateInvoiceTotals } = require('../utils/gst');
+const { findProductsZeroMrpLast } = require('../utils/productSort');
 
 const router = express.Router();
 
@@ -21,8 +22,8 @@ router.get('/search', optionalAuth, async (req, res) => {
     const catFilter = categoryId && categoryId !== 'all' ? { categoryId } : {};
 
     if (!q || !q.trim()) {
-      // Return active products with available stock (> 0) showing first
-      const quickProducts = await prisma.product.findMany({
+      // Return active products with priced (mrp > 0) and highest stock first; 0 MRP last
+      const quickProducts = await findProductsZeroMrpLast(prisma, {
         where: {
           status: 'ACTIVE',
           ...catFilter,
@@ -52,8 +53,8 @@ router.get('/search', optionalAuth, async (req, res) => {
       return res.json(sanitizePosProducts([exactBarcode], req.user));
     }
 
-    // 2. Fuzzy search on title, SKU, or HSN code, with in-stock products first
-    const matches = await prisma.product.findMany({
+    // 2. Fuzzy search on title, SKU, or HSN code, with priced & in-stock products first; 0 MRP last
+    const matches = await findProductsZeroMrpLast(prisma, {
       where: {
         status: 'ACTIVE',
         ...catFilter,
