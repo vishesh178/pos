@@ -104,12 +104,12 @@ export default function ReceiptModal({ isOpen, onClose, invoice, businessProfile
         </div>
 
         {/* Printable Invoice Container */}
-        <div className="p-6 bg-stone-950 max-h-[65vh] overflow-y-auto flex justify-center">
+        <div className="p-3 sm:p-6 bg-stone-950 max-h-[65vh] overflow-y-auto overflow-x-auto">
           {layout === 'thermal' ? (
             /* 80mm Thermal Receipt Layout */
             <div
               id="printable-receipt"
-              className="w-[320px] bg-white text-black p-4 font-mono text-[11px] rounded-sm shadow-md border border-neutral-300 leading-tight"
+              className="w-[320px] mx-auto bg-white text-black p-4 font-mono text-[11px] rounded-sm shadow-md border border-neutral-300 leading-tight"
             >
               {/* Thermal Header */}
               <div className="text-center pb-2 border-b border-dashed border-neutral-400 space-y-0.5">
@@ -236,7 +236,7 @@ export default function ReceiptModal({ isOpen, onClose, invoice, businessProfile
             /* A4 Full GST Tax Invoice Layout */
             <div
               id="printable-receipt"
-              className="w-full max-w-2xl bg-white text-black p-8 font-sans text-xs rounded-sm shadow-md border border-neutral-300"
+              className="w-full max-w-2xl min-w-[540px] mx-auto bg-white text-black p-4 sm:p-8 font-sans text-xs rounded-sm shadow-md border border-neutral-300"
             >
               {/* A4 Header */}
               <div className="flex justify-between items-start border-b-2 border-neutral-900 pb-4">

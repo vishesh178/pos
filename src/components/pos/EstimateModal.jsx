@@ -865,12 +865,12 @@ export default function EstimateModal({
         )}
 
         {/* Printable View Container */}
-        <div className="p-3 sm:p-6 bg-stone-950 max-h-[65vh] overflow-y-auto overflow-x-auto flex justify-center">
+        <div className="p-3 sm:p-6 bg-stone-950 max-h-[65vh] overflow-y-auto overflow-x-auto">
           {layout === 'thermal' ? (
             /* 80mm Slip Layout */
             <div
               id="printable-estimate"
-              className="w-[320px] bg-white text-black p-4 font-mono text-[11px] rounded-sm shadow-md border border-neutral-300 leading-tight"
+              className="w-[320px] mx-auto bg-white text-black p-4 font-mono text-[11px] rounded-sm shadow-md border border-neutral-300 leading-tight"
             >
               <div className="text-center pb-2 border-b border-black">
                 <p className="font-bold text-sm tracking-widest">{business.businessName.toUpperCase()}</p>
@@ -986,7 +986,7 @@ export default function EstimateModal({
             /* A4 Estimate Layout - Guaranteed Full Margin Width */
             <div
               id="printable-estimate"
-              className="w-full max-w-[740px] min-w-[580px] bg-white text-black p-4 sm:p-8 font-sans text-xs shadow-xl rounded-sm border border-neutral-300"
+              className="w-full max-w-[740px] min-w-[580px] mx-auto bg-white text-black p-4 sm:p-8 font-sans text-xs shadow-xl rounded-sm border border-neutral-300"
             >
               {/* Header Section */}
               <div className="flex justify-between items-start">
