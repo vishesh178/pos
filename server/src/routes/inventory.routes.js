@@ -8,6 +8,7 @@ const router = express.Router();
 router.get('/overview', optionalAuth, async (req, res) => {
   try {
     const products = await prisma.product.findMany({
+      where: { status: { not: 'DISCONTINUED' } },
       select: {
         id: true,
         currentStock: true,

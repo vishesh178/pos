@@ -356,3 +356,104 @@ test('Products sorting: 0 MRP products are placed at the end across products API
     await prisma.product.deleteMany({ where: { id: { in: [pricedProd.id, zeroProd.id] } } });
   }
 });
+
+test('DELETE /api/products/:id deletes stock-only products permanently and hides DISCONTINUED products from catalog', async () => {
+  const productsRoutes = require('../src/routes/products.routes');
+  const adminUser = await prisma.user.findFirst({ where: { role: 'ADMIN' } });
+  const stamp = Date.now();
+  const tag = `DELTST${stamp}`;
+
+  // Product A: has OPENING stockMovement (no invoice/estimate) -> should hard-delete cleanly
+  const stockOnlyProd = await prisma.product.create({
+    data: {
+      name: `${tag} Stock Only`,
+      sku: `SP-${tag}-A`,
+      barcode: `8908061${String(stamp).slice(-6)}`,
+      sellingPrice: 500,
+      mrp: 500,
+      currentStock: 5,
+    },
+  });
+  await prisma.stockMovement.create({
+    data: {
+      productId: stockOnlyProd.id,
+      type: 'OPENING',
+      quantity: 5,
+      balanceAfter: 5,
+      referenceType: 'BULK_IMPORT',
+    },
+  });
+
+  // Product B: referenced on an invoice -> should mark DISCONTINUED and stay hidden from catalog GET /
+  const invoicedProd = await prisma.product.create({
+    data: {
+      name: `${tag} Invoiced`,
+      sku: `SP-${tag}-B`,
+      barcode: `8908062${String(stamp).slice(-6)}`,
+      sellingPrice: 800,
+      mrp: 800,
+      currentStock: 2,
+    },
+  });
+  const inv = await prisma.invoice.create({
+    data: {
+      invoiceNumber: `CA-${tag}`,
+      customerName: 'Delete Test Customer',
+      subtotal: 800,
+      grandTotal: 800,
+      paidAmount: 800,
+      balanceAmount: 0,
+      items: {
+        create: [
+          {
+            productId: invoicedProd.id,
+            productName: invoicedProd.name,
+            sku: invoicedProd.sku,
+            hsnCode: '9701',
+            quantity: 1,
+            unitPrice: 800,
+            mrp: 800,
+            taxRate: 0,
+            taxableAmount: 800,
+            totalAmount: 800,
+          },
+        ],
+      },
+    },
+  });
+
+  try {
+    const delA = await invokeRoute(productsRoutes, {
+      method: 'DELETE',
+      path: '/:id',
+      params: { id: stockOnlyProd.id },
+      user: adminUser,
+    });
+    assert.equal(delA.status, 200);
+    assert.equal(delA.json.deleted, true);
+    assert.equal(await prisma.product.findUnique({ where: { id: stockOnlyProd.id } }), null);
+
+    const delB = await invokeRoute(productsRoutes, {
+      method: 'DELETE',
+      path: '/:id',
+      params: { id: invoicedProd.id },
+      user: adminUser,
+    });
+    assert.equal(delB.status, 200);
+    assert.equal(delB.json.archived, true);
+
+    const catalogRes = await invokeRoute(productsRoutes, {
+      method: 'GET',
+      path: '/',
+      query: { search: tag, page: '1', limit: '20' },
+      user: adminUser,
+    });
+    assert.equal(catalogRes.status, 200);
+    assert.equal(catalogRes.json.products.length, 0);
+  } finally {
+    await prisma.stockMovement.deleteMany({ where: { productId: { in: [stockOnlyProd.id, invoicedProd.id] } } });
+    await prisma.invoiceItem.deleteMany({ where: { invoiceId: inv.id } });
+    await prisma.invoice.delete({ where: { id: inv.id } }).catch(() => {});
+    await prisma.product.deleteMany({ where: { id: { in: [stockOnlyProd.id, invoicedProd.id] } } });
+  }
+});

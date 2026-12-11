@@ -27,7 +27,7 @@ import ImportModal from '../components/products/ImportModal';
 import CatalogPdfModal from '../components/products/CatalogPdfModal';
 import { compressImageFile } from '../utils/imageCompressor';
 import { downloadExportFile } from '../utils/exportDownloader';
-import { cachedFetch } from '../utils/cachedFetch';
+import { cachedFetch, invalidateCache } from '../utils/cachedFetch';
 
 export default function ProductsPage() {
   const navigate = useNavigate();
@@ -219,8 +219,20 @@ export default function ProductsPage() {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
-      alert(data.message || 'Product removed');
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete product');
+      }
+      setSelectedProductIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      invalidateCache('/api/products/categories');
+      fetchCategories();
       fetchProducts();
+      window.dispatchEvent(new CustomEvent('inventory-updated'));
+      alert(data.message || 'Product removed');
     } catch (err) {
       alert('Failed to delete product: ' + err.message);
     }

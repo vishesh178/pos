@@ -31,9 +31,9 @@ function filterProductForUser(product, user) {
 router.get('/categories', async (req, res) => {
   try {
     const categories = await prisma.category.findMany({
-      where: { products: { some: {} } },
+      where: { products: { some: { status: { not: 'DISCONTINUED' } } } },
       include: {
-        _count: { select: { products: true } },
+        _count: { select: { products: { where: { status: { not: 'DISCONTINUED' } } } } },
       },
       orderBy: { name: 'asc' },
     });
@@ -224,6 +224,9 @@ router.get('/', optionalAuth, async (req, res) => {
 
     if (status && status !== 'all') {
       where.status = status;
+    } else if (!status) {
+      // Hide soft-deleted (DISCONTINUED) products from active catalog views by default
+      where.status = { not: 'DISCONTINUED' };
     }
 
     if (lowStock === 'true') {
@@ -667,24 +670,47 @@ router.put('/:id', authenticateToken, requireRole(['ADMIN', 'MANAGER', 'INVENTOR
 router.delete('/:id', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
-    // Check if referenced in invoices or bills
-    const invoiceItem = await prisma.invoiceItem.findFirst({ where: { productId: id } });
-    if (invoiceItem) {
-      // Soft-delete by marking status DISCONTINUED
+    const existing = await prisma.product.findUnique({ where: { id }, select: { id: true, name: true, sku: true } });
+    if (!existing) {
+      return res.status(404).json({ error: 'Product not found.' });
+    }
+
+    // Preserve historical accounting/document links if product appears in any invoice, estimate, return, or purchase doc
+    const [invRef, estRef, retRef, poRef, pbRef] = await Promise.all([
+      prisma.invoiceItem.findFirst({ where: { productId: id }, select: { id: true } }),
+      prisma.estimateItem.findFirst({ where: { productId: id }, select: { id: true } }),
+      prisma.salesReturnItem.findFirst({ where: { productId: id }, select: { id: true } }),
+      prisma.purchaseOrderItem.findFirst({ where: { productId: id }, select: { id: true } }),
+      prisma.purchaseBillItem.findFirst({ where: { productId: id }, select: { id: true } }),
+    ]);
+
+    if (invRef || estRef || retRef || poRef || pbRef) {
       await prisma.product.update({
         where: { id },
         data: { status: 'DISCONTINUED' },
       });
-      req.logAudit('ARCHIVE_PRODUCT', 'PRODUCT', id, { reason: 'Has historical invoice transactions' });
-      return res.json({ message: 'Product has invoice history; status marked as DISCONTINUED.' });
+      req.logAudit('ARCHIVE_PRODUCT', 'PRODUCT', id, {
+        sku: existing.sku,
+        reason: 'Has historical transaction documents',
+      });
+      return res.json({
+        success: true,
+        archived: true,
+        message: 'Product removed from catalog (marked DISCONTINUED to preserve past bills/records).',
+      });
     }
 
-    await prisma.product.delete({ where: { id } });
-    req.logAudit('DELETE_PRODUCT', 'PRODUCT', id, {});
-    res.json({ message: 'Product deleted successfully.' });
+    // No transaction documents: clear standalone StockMovements (e.g. OPENING/BULK_IMPORT) and hard-delete
+    await prisma.$transaction(async (tx) => {
+      await tx.stockMovement.deleteMany({ where: { productId: id } });
+      await tx.product.delete({ where: { id } });
+    });
+
+    req.logAudit('DELETE_PRODUCT', 'PRODUCT', id, { name: existing.name, sku: existing.sku });
+    res.json({ success: true, deleted: true, message: 'Product deleted permanently.' });
   } catch (err) {
     console.error('Delete product error:', err);
-    res.status(500).json({ error: 'Failed to delete product.' });
+    res.status(500).json({ error: 'Failed to delete product: ' + err.message });
   }
 });
 
@@ -706,6 +732,7 @@ router.post('/check-duplicates', authenticateToken, requireRole(['ADMIN', 'MANAG
     }
 
     const existing = await prisma.product.findMany({
+      where: { status: { not: 'DISCONTINUED' } },
       select: { id: true, name: true, sku: true, currentStock: true, sellingPrice: true, mrp: true },
     });
 
@@ -875,6 +902,7 @@ router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER'])
             name: row.name.trim(),
             currentStock,
             unit: row.unit ? row.unit.trim().toUpperCase() : dupProd.unit,
+            status: 'ACTIVE',
           };
           const effectivePrice = row.mrp !== undefined ? parseFloat(row.mrp) : sellingPrice;
           updateData.mrp = effectivePrice;
@@ -980,6 +1008,7 @@ router.post('/bulk-import', authenticateToken, requireRole(['ADMIN', 'MANAGER'])
 router.get('/export/csv', optionalAuth, async (req, res) => {
   try {
     const rawProducts = await prisma.product.findMany({
+      where: { status: { not: 'DISCONTINUED' } },
       include: { category: true },
       orderBy: { name: 'asc' },
     });
