@@ -157,9 +157,9 @@ app.use((err, req, res, next) => {
 const { startBackupScheduler } = require('./src/services/backupScheduler');
 
 if (require.main === module) {
-  app.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, () => {
     const net = getNetworkInfo();
-    console.log(`Curated Art ERP Server listening on port ${PORT} (0.0.0.0)`);
+    console.log(`Curated Art ERP Server listening on port ${PORT} (dual-stack IPv4/IPv6)`);
     console.log(`Local Access: http://localhost:${PORT}`);
     console.log(`Network Name (any Wi-Fi): ${net.localUrl}`);
     for (const addr of net.addresses) {
