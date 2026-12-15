@@ -1,4 +1,5 @@
 const path = require('path');
+const os = require('os');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const express = require('express');
 const cors = require('cors');
@@ -47,9 +48,7 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// Network info endpoint for mobile phone pairing on local Wi-Fi
-app.get('/api/network-info', (req, res) => {
-  const os = require('os');
+function getNetworkInfo() {
   const ifaces = os.networkInterfaces();
   const addresses = [];
 
@@ -65,18 +64,30 @@ app.get('/api/network-info', (req, res) => {
     }
   }
 
-  const primary = addresses.find((a) => a.interface === 'en0') || addresses[0] || {
-    interface: 'localhost',
-    ip: '127.0.0.1',
-    url: `http://localhost:${PORT}`,
-  };
+  const primary =
+    addresses.find((a) => a.interface === 'en0' || /^wi-?fi/i.test(a.interface)) ||
+    addresses[0] || {
+      interface: 'localhost',
+      ip: '127.0.0.1',
+      url: `http://localhost:${PORT}`,
+    };
 
-  res.json({
+  const hostname = os.hostname().replace(/\.local$/i, '').toLowerCase();
+  const localUrl = `http://${hostname}.local:${PORT}`;
+
+  return {
     port: PORT,
+    hostname,
+    localUrl,
     primaryUrl: primary.url,
     primaryIp: primary.ip,
     addresses,
-  });
+  };
+}
+
+// Network info endpoint for mobile phone pairing on local Wi-Fi
+app.get('/api/network-info', (req, res) => {
+  res.json(getNetworkInfo());
 });
 
 // Register routes
@@ -147,16 +158,12 @@ const { startBackupScheduler } = require('./src/services/backupScheduler');
 
 if (require.main === module) {
   app.listen(PORT, '0.0.0.0', () => {
+    const net = getNetworkInfo();
     console.log(`Curated Art ERP Server listening on port ${PORT} (0.0.0.0)`);
     console.log(`Local Access: http://localhost:${PORT}`);
-    const os = require('os');
-    const ifaces = os.networkInterfaces();
-    for (const name in ifaces) {
-      for (const iface of ifaces[name]) {
-        if (iface.family === 'IPv4' && !iface.internal) {
-          console.log(`Mobile / LAN Access (${name}): http://${iface.address}:${PORT}`);
-        }
-      }
+    console.log(`Network Name (any Wi-Fi): ${net.localUrl}`);
+    for (const addr of net.addresses) {
+      console.log(`Mobile / LAN Access (${addr.interface}): ${addr.url}`);
     }
     console.log(`Health endpoint: http://localhost:${PORT}/api/health`);
     

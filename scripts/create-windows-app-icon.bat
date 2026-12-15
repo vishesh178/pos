@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0\.."
 
 set "APP_URL=http://localhost:5001"
-set /p INPUT_URL=Enter POS URL [Press Enter for %APP_URL%, or enter http://PC-IP:5001 / https://...]: 
+set /p INPUT_URL=Enter POS URL [Press Enter for %APP_URL%, or enter http://curatedart.local:5001]: 
 if not "%INPUT_URL%"=="" set "APP_URL=%INPUT_URL%"
 
 set "ICO_PATH=%CD%\public\icon.ico"

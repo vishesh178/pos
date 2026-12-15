@@ -16,6 +16,7 @@ import {
 
 export default function MobileConnectModal({ isOpen, onClose }) {
   const [networkInfo, setNetworkInfo] = useState(null);
+  const [useIpUrl, setUseIpUrl] = useState(false);
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -29,11 +30,11 @@ export default function MobileConnectModal({ isOpen, onClose }) {
         })
         .catch((err) => {
           console.error('Failed to get network info:', err);
-          // Fallback
           setNetworkInfo({
-            primaryUrl: window.location.origin.replace('localhost', '192.168.29.67'),
-            primaryIp: '192.168.29.67',
-            port: 5001,
+            localUrl: window.location.origin,
+            primaryUrl: window.location.origin,
+            primaryIp: window.location.hostname,
+            port: window.location.port || 5001,
           });
           setLoading(false);
         });
@@ -42,7 +43,10 @@ export default function MobileConnectModal({ isOpen, onClose }) {
 
   if (!isOpen) return null;
 
-  const mobileUrl = networkInfo?.primaryUrl || `http://192.168.29.67:5001`;
+  const localUrl = networkInfo?.localUrl || window.location.origin;
+  const ipUrl = networkInfo?.primaryUrl || window.location.origin;
+  const mobileUrl = useIpUrl ? ipUrl : localUrl;
+  const altUrl = useIpUrl ? localUrl : ipUrl;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(mobileUrl);
@@ -120,6 +124,17 @@ export default function MobileConnectModal({ isOpen, onClose }) {
                 <span>{copied ? 'Copied!' : 'Copy'}</span>
               </button>
             </div>
+            {altUrl && altUrl !== mobileUrl && (
+              <button
+                type="button"
+                onClick={() => setUseIpUrl((v) => !v)}
+                className="text-[11px] text-stone-400 hover:text-amber-400 underline underline-offset-2 pt-1"
+              >
+                {useIpUrl
+                  ? `Switch to .local name (${altUrl})`
+                  : `Switch to current Wi-Fi IP (${altUrl})`}
+              </button>
+            )}
           </div>
         </div>
 
