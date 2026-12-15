@@ -7,9 +7,9 @@ if not exist "logs" mkdir logs
 
 if not exist ".env" if exist ".env.example" copy /Y ".env.example" ".env" >nul
 
-if not exist "node_modules" (
+if not exist "node_modules\.bin\vite.cmd" (
   echo [%date% %time%] Running first-time npm install... >> logs\server.log
-  call npm install >> logs\server.log 2>&1
+  call npm install --include=dev >> logs\server.log 2>&1
   call npx prisma generate --schema=server/prisma/schema.prisma >> logs\server.log 2>&1
 )
 

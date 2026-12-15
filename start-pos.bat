@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Curated Art POS & ERP
+title Curated Art POS ^& ERP
 cd /d "%~dp0"
 
 where node >nul 2>nul
@@ -19,9 +19,9 @@ if not exist ".env" (
 set "IS_FRESH_DB=0"
 if not exist "server\database\curated_art.db" set "IS_FRESH_DB=1"
 
-if not exist "node_modules" (
+if not exist "node_modules\.bin\vite.cmd" (
   echo Installing dependencies ^(first-time setup^)...
-  call npm install || (echo npm install failed! & pause & exit /b 1)
+  call npm install --include=dev || (echo npm install failed! & pause & exit /b 1)
   call npx prisma generate --schema=server/prisma/schema.prisma || (echo Prisma generate failed! & pause & exit /b 1)
   call npx prisma db push --schema=server/prisma/schema.prisma || (echo Database sync failed! & pause & exit /b 1)
 ) else if "%IS_FRESH_DB%"=="1" (
