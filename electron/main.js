@@ -89,6 +89,7 @@ async function createWindow() {
     minWidth: 1200,
     minHeight: 760,
     backgroundColor: '#090a0f',
+    icon: path.join(__dirname, '../public/icon-512.png'),
     title: 'Curated Art — Luxury ERP & Billing Management',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
