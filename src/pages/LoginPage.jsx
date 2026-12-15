@@ -25,12 +25,6 @@ export default function LoginPage() {
     }
   };
 
-  const fillCredentials = (userEmail, userPass) => {
-    setEmail(userEmail);
-    setPassword(userPass);
-    setError('');
-  };
-
   return (
     <div className="min-h-screen w-screen flex items-center justify-center bg-stone-950 p-6 relative overflow-hidden">
       {/* Decorative luxury lighting */}
@@ -102,39 +96,6 @@ export default function LoginPage() {
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
-
-        {/* Quick Demo Credentials */}
-        <div className="mt-8 pt-6 border-t border-stone-800/80">
-          <p className="text-[11px] text-stone-400 text-center font-medium mb-3">
-            Quick Sign-In by Role:
-          </p>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => fillCredentials('admin@curatedart.in', 'admin123')}
-              className="py-1.5 px-2 rounded-lg bg-stone-800/80 hover:bg-stone-800 text-[11px] text-stone-300 hover:text-amber-400 border border-stone-700/60 transition-colors text-center"
-            >
-              <div className="font-semibold">Admin</div>
-              <div className="text-[9px] text-stone-400">admin123</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => fillCredentials('manager@curatedart.in', 'manager123')}
-              className="py-1.5 px-2 rounded-lg bg-stone-800/80 hover:bg-stone-800 text-[11px] text-stone-300 hover:text-amber-400 border border-stone-700/60 transition-colors text-center"
-            >
-              <div className="font-semibold">Manager</div>
-              <div className="text-[9px] text-stone-400">manager123</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => fillCredentials('cashier@curatedart.in', 'cashier123')}
-              className="py-1.5 px-2 rounded-lg bg-stone-800/80 hover:bg-stone-800 text-[11px] text-stone-300 hover:text-amber-400 border border-stone-700/60 transition-colors text-center"
-            >
-              <div className="font-semibold">Billing</div>
-              <div className="text-[9px] text-stone-400">cashier123</div>
-            </button>
-          </div>
-        </div>
 
         <div className="mt-6 flex items-center justify-center gap-1.5 text-[11px] text-stone-400">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
