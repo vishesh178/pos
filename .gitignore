@@ -26,8 +26,7 @@ database/*.db-journal
 server/database/backups/*
 !server/database/backups/.gitkeep
 
-# Build outputs
-dist/
+# Build outputs (dist/ is tracked so shop PCs don't need to compile Vite/LightningCSS)
 build/
 out/
 
