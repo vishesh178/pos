@@ -32,7 +32,7 @@ import { downloadExportFile } from '../utils/exportDownloader';
 import { invalidateCache } from '../utils/cachedFetch';
 
 export default function SettingsPage() {
-  const { token, hasPermission } = useAuth();
+  const { user: currentUser, token, hasPermission } = useAuth();
   const [activeTab, setActiveTab] = useState('business'); // 'business', 'users', 'backup'
 
   // Business Profile State
@@ -53,6 +53,7 @@ export default function SettingsPage() {
 
   // User Management State
   const [users, setUsers] = useState([]);
+  const [togglingUserId, setTogglingUserId] = useState(null);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [newUserForm, setNewUserForm] = useState({
     name: '',
@@ -159,17 +160,62 @@ export default function SettingsPage() {
   };
 
   const handleToggleUser = async (userId) => {
+    if (togglingUserId) return;
+    setTogglingUserId(userId);
+    setError('');
+    setMessage('');
     try {
       const res = await fetch(`/api/auth/users/${userId}/toggle`, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      loadData();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to update user status');
+      setUsers((prev) => prev.map((u) => (u.id === data.id ? { ...u, ...data } : u)));
+      setMessage(`${data.name} is now ${data.isActive ? 'ACTIVE' : 'INACTIVE'}.`);
+      await loadData();
     } catch (err) {
+      setError(err.message);
       alert(err.message);
+    } finally {
+      setTogglingUserId(null);
     }
+  };
+
+  const renderUserStatusBadge = (u) => (
+    <span
+      className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
+        u.isActive ? 'bg-emerald-950 text-emerald-400' : 'bg-rose-950 text-rose-400'
+      }`}
+    >
+      {u.isActive ? 'ACTIVE' : 'INACTIVE'}
+    </span>
+  );
+
+  const renderUserToggleButton = (u) => {
+    const isSelf = currentUser?.id && currentUser.id === u.id;
+    const isBusy = togglingUserId === u.id;
+    if (isSelf) {
+      return (
+        <span className="inline-block px-2.5 py-1 rounded bg-stone-800/60 text-stone-500 text-xs font-semibold">
+          Current User
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => handleToggleUser(u.id)}
+        className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors disabled:opacity-50 ${
+          u.isActive
+            ? 'bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/60'
+            : 'bg-emerald-950/70 hover:bg-emerald-900 text-emerald-300 border border-emerald-800/60'
+        }`}
+      >
+        {isBusy ? 'Updating...' : u.isActive ? 'Deactivate' : 'Activate'}
+      </button>
+    );
   };
 
   const handleCreateBackup = async (encrypted = false) => {
@@ -342,10 +388,11 @@ export default function SettingsPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-stone-800 pb-2">
+      <div className="flex items-center gap-2 border-b border-stone-800 pb-2 overflow-x-auto">
         <button
+          type="button"
           onClick={() => setActiveTab('business')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+          className={`shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
             activeTab === 'business'
               ? 'bg-amber-500 text-stone-950'
               : 'text-stone-400 hover:text-stone-200 hover:bg-stone-900'
@@ -358,8 +405,9 @@ export default function SettingsPage() {
         {hasPermission('ADMIN') && (
           <>
             <button
+              type="button"
               onClick={() => setActiveTab('users')}
-              className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+              className={`shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
                 activeTab === 'users'
                   ? 'bg-amber-500 text-stone-950'
                   : 'text-stone-400 hover:text-stone-200 hover:bg-stone-900'
@@ -370,8 +418,9 @@ export default function SettingsPage() {
             </button>
 
             <button
+              type="button"
               onClick={() => setActiveTab('backup')}
-              className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+              className={`shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
                 activeTab === 'backup'
                   ? 'bg-amber-500 text-stone-950'
                   : 'text-stone-400 hover:text-stone-200 hover:bg-stone-900'
@@ -382,8 +431,9 @@ export default function SettingsPage() {
             </button>
 
             <button
+              type="button"
               onClick={() => setActiveTab('export')}
-              className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+              className={`shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
                 activeTab === 'export'
                   ? 'bg-amber-500 text-stone-950'
                   : 'text-stone-400 hover:text-stone-200 hover:bg-stone-900'
@@ -549,49 +599,56 @@ export default function SettingsPage() {
           </div>
 
           <div className="bg-stone-900 border border-stone-800 rounded-2xl overflow-hidden shadow-xl">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-stone-900 border-b border-stone-800 text-[10px] uppercase font-bold text-stone-400">
-                <tr>
-                  <th className="px-5 py-3">Full Name</th>
-                  <th className="px-4 py-3">Email Address</th>
-                  <th className="px-4 py-3">Role</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-800 text-stone-300">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-stone-800/40">
-                    <td className="px-5 py-3 font-semibold text-stone-100">{u.name}</td>
-                    <td className="px-4 py-3 font-mono text-stone-400">{u.email}</td>
-                    <td className="px-4 py-3">
-                      <span className="px-2 py-0.5 rounded bg-stone-800 text-amber-400 font-bold font-mono text-[10px]">
-                        {u.role}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
-                          u.isActive
-                            ? 'bg-emerald-950 text-emerald-400'
-                            : 'bg-rose-950 text-rose-400'
-                        }`}
-                      >
-                        {u.isActive ? 'ACTIVE' : 'INACTIVE'}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3 text-right">
-                      <button
-                        onClick={() => handleToggleUser(u.id)}
-                        className="px-2.5 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs font-semibold"
-                      >
-                        {u.isActive ? 'Deactivate' : 'Activate'}
-                      </button>
-                    </td>
+            {/* Mobile card layout so Role, Status, and Deactivate/Activate are visible without clipping */}
+            <div className="md:hidden divide-y divide-stone-800 text-xs">
+              {users.map((u) => (
+                <div key={u.id} className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-stone-100 truncate">{u.name}</p>
+                      <p className="font-mono text-[11px] text-stone-400 truncate">{u.email}</p>
+                    </div>
+                    <span className="shrink-0 px-2 py-0.5 rounded bg-stone-800 text-amber-400 font-bold font-mono text-[10px]">
+                      {u.role}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    {renderUserStatusBadge(u)}
+                    {renderUserToggleButton(u)}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop / tablet table with horizontal scroll */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-stone-900 border-b border-stone-800 text-[10px] uppercase font-bold text-stone-400">
+                  <tr>
+                    <th className="px-5 py-3">Full Name</th>
+                    <th className="px-4 py-3">Email Address</th>
+                    <th className="px-4 py-3">Role</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-5 py-3 text-right">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-stone-800 text-stone-300">
+                  {users.map((u) => (
+                    <tr key={u.id} className="hover:bg-stone-800/40">
+                      <td className="px-5 py-3 font-semibold text-stone-100 whitespace-nowrap">{u.name}</td>
+                      <td className="px-4 py-3 font-mono text-stone-400 whitespace-nowrap">{u.email}</td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="px-2 py-0.5 rounded bg-stone-800 text-amber-400 font-bold font-mono text-[10px]">
+                          {u.role}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">{renderUserStatusBadge(u)}</td>
+                      <td className="px-5 py-3 text-right whitespace-nowrap">{renderUserToggleButton(u)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

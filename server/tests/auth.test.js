@@ -50,3 +50,36 @@ test('Password hashing produces valid bcrypt match', () => {
   assert.ok(!bcrypt.compareSync('wrongPassword', hash));
 });
 
+test('PATCH /users/:id/toggle blocks self-deactivation and toggles staff active state', async () => {
+  const prisma = require('../src/prisma');
+  const authRouter = require('../src/routes/auth.routes');
+  const toggleLayer = authRouter.stack.find((l) => l.route && l.route.path === '/users/:id/toggle');
+  const handler = toggleLayer.route.stack[toggleLayer.route.stack.length - 1].handle;
+
+  const admin = await prisma.user.findFirst({ where: { role: 'ADMIN' } });
+  const staff = await prisma.user.findFirst({ where: { role: { not: 'ADMIN' } } });
+  assert.ok(admin && staff, 'Seeded admin and staff users must exist');
+
+  const invoke = async (targetId, actor) => {
+    let status = 200;
+    let body;
+    await handler(
+      { params: { id: targetId }, user: actor, logAudit: () => {} },
+      { status(c) { status = c; return this; }, json(v) { body = v; } }
+    );
+    return { status, body };
+  };
+
+  const selfRes = await invoke(admin.id, admin);
+  assert.equal(selfRes.status, 400);
+
+  const origActive = staff.isActive;
+  try {
+    const toggled = await invoke(staff.id, admin);
+    assert.equal(toggled.status, 200);
+    assert.equal(toggled.body.isActive, !origActive);
+  } finally {
+    await prisma.user.update({ where: { id: staff.id }, data: { isActive: origActive } });
+  }
+});
+
