@@ -666,33 +666,94 @@ router.put('/:id', authenticateToken, requireRole(['ADMIN', 'MANAGER', 'INVENTOR
   }
 });
 
+const SQLITE_IN_CHUNK = 250;
+
+/**
+ * Hard-deletes products with no transaction documents (clearing standalone stock movements),
+ * and archives (DISCONTINUED) products referenced by invoices, estimates, returns, or purchases.
+ */
+async function removeProductsByIds(rawIds, req) {
+  const uniqueIds = [...new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    return { existing: [], deletedCount: 0, archivedCount: 0, missingCount: 0 };
+  }
+
+  const existing = [];
+  const referencedIds = new Set();
+
+  for (let i = 0; i < uniqueIds.length; i += SQLITE_IN_CHUNK) {
+    const chunk = uniqueIds.slice(i, i + SQLITE_IN_CHUNK);
+    const found = await prisma.product.findMany({
+      where: { id: { in: chunk } },
+      select: { id: true, name: true, sku: true },
+    });
+    if (found.length === 0) continue;
+    existing.push(...found);
+
+    const foundIds = found.map((p) => p.id);
+    const [invRefs, estRefs, retRefs, poRefs, pbRefs] = await Promise.all([
+      prisma.invoiceItem.findMany({ where: { productId: { in: foundIds } }, select: { productId: true }, distinct: ['productId'] }),
+      prisma.estimateItem.findMany({ where: { productId: { in: foundIds } }, select: { productId: true }, distinct: ['productId'] }),
+      prisma.salesReturnItem.findMany({ where: { productId: { in: foundIds } }, select: { productId: true }, distinct: ['productId'] }),
+      prisma.purchaseOrderItem.findMany({ where: { productId: { in: foundIds } }, select: { productId: true }, distinct: ['productId'] }),
+      prisma.purchaseBillItem.findMany({ where: { productId: { in: foundIds } }, select: { productId: true }, distinct: ['productId'] }),
+    ]);
+
+    for (const row of [...invRefs, ...estRefs, ...retRefs, ...poRefs, ...pbRefs]) {
+      if (row.productId) referencedIds.add(row.productId);
+    }
+  }
+
+  const toArchiveIds = [];
+  const toDeleteIds = [];
+  for (const prod of existing) {
+    if (referencedIds.has(prod.id)) toArchiveIds.push(prod.id);
+    else toDeleteIds.push(prod.id);
+  }
+
+  await prisma.$transaction(async (tx) => {
+    for (let i = 0; i < toArchiveIds.length; i += SQLITE_IN_CHUNK) {
+      const chunk = toArchiveIds.slice(i, i + SQLITE_IN_CHUNK);
+      await tx.product.updateMany({ where: { id: { in: chunk } }, data: { status: 'DISCONTINUED' } });
+    }
+    for (let i = 0; i < toDeleteIds.length; i += SQLITE_IN_CHUNK) {
+      const chunk = toDeleteIds.slice(i, i + SQLITE_IN_CHUNK);
+      await tx.stockMovement.deleteMany({ where: { productId: { in: chunk } } });
+      await tx.product.deleteMany({ where: { id: { in: chunk } } });
+    }
+  });
+
+  if (existing.length === 1) {
+    const prod = existing[0];
+    if (toArchiveIds.length === 1) {
+      req.logAudit('ARCHIVE_PRODUCT', 'PRODUCT', prod.id, { sku: prod.sku, reason: 'Has historical transaction documents' });
+    } else {
+      req.logAudit('DELETE_PRODUCT', 'PRODUCT', prod.id, { name: prod.name, sku: prod.sku });
+    }
+  } else if (existing.length > 1) {
+    req.logAudit('BULK_DELETE_PRODUCTS', 'PRODUCT', null, {
+      deletedCount: toDeleteIds.length,
+      archivedCount: toArchiveIds.length,
+    });
+  }
+
+  return {
+    existing,
+    deletedCount: toDeleteIds.length,
+    archivedCount: toArchiveIds.length,
+    missingCount: uniqueIds.length - existing.length,
+  };
+}
+
 // DELETE /api/products/:id - Delete or archive product
 router.delete('/:id', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
-    const { id } = req.params;
-    const existing = await prisma.product.findUnique({ where: { id }, select: { id: true, name: true, sku: true } });
-    if (!existing) {
+    const result = await removeProductsByIds([req.params.id], req);
+    if (result.existing.length === 0) {
       return res.status(404).json({ error: 'Product not found.' });
     }
 
-    // Preserve historical accounting/document links if product appears in any invoice, estimate, return, or purchase doc
-    const [invRef, estRef, retRef, poRef, pbRef] = await Promise.all([
-      prisma.invoiceItem.findFirst({ where: { productId: id }, select: { id: true } }),
-      prisma.estimateItem.findFirst({ where: { productId: id }, select: { id: true } }),
-      prisma.salesReturnItem.findFirst({ where: { productId: id }, select: { id: true } }),
-      prisma.purchaseOrderItem.findFirst({ where: { productId: id }, select: { id: true } }),
-      prisma.purchaseBillItem.findFirst({ where: { productId: id }, select: { id: true } }),
-    ]);
-
-    if (invRef || estRef || retRef || poRef || pbRef) {
-      await prisma.product.update({
-        where: { id },
-        data: { status: 'DISCONTINUED' },
-      });
-      req.logAudit('ARCHIVE_PRODUCT', 'PRODUCT', id, {
-        sku: existing.sku,
-        reason: 'Has historical transaction documents',
-      });
+    if (result.archivedCount > 0) {
       return res.json({
         success: true,
         archived: true,
@@ -700,17 +761,37 @@ router.delete('/:id', authenticateToken, requireRole(['ADMIN', 'MANAGER']), asyn
       });
     }
 
-    // No transaction documents: clear standalone StockMovements (e.g. OPENING/BULK_IMPORT) and hard-delete
-    await prisma.$transaction(async (tx) => {
-      await tx.stockMovement.deleteMany({ where: { productId: id } });
-      await tx.product.delete({ where: { id } });
-    });
-
-    req.logAudit('DELETE_PRODUCT', 'PRODUCT', id, { name: existing.name, sku: existing.sku });
     res.json({ success: true, deleted: true, message: 'Product deleted permanently.' });
   } catch (err) {
     console.error('Delete product error:', err);
     res.status(500).json({ error: 'Failed to delete product: ' + err.message });
+  }
+});
+
+// POST /api/products/bulk-delete - Delete or archive multiple selected products in one request
+router.post('/bulk-delete', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
+  try {
+    const { ids } = req.body;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ error: 'Select at least one product to delete.' });
+    }
+
+    const result = await removeProductsByIds(ids, req);
+    const parts = [];
+    if (result.deletedCount > 0) parts.push(`${result.deletedCount} deleted permanently`);
+    if (result.archivedCount > 0) parts.push(`${result.archivedCount} discontinued (linked to bills/records)`);
+    if (parts.length === 0) parts.push('No matching products found');
+
+    res.json({
+      success: true,
+      deletedCount: result.deletedCount,
+      archivedCount: result.archivedCount,
+      missingCount: result.missingCount,
+      message: `${parts.join(', ')}.`,
+    });
+  } catch (err) {
+    console.error('Bulk delete products error:', err);
+    res.status(500).json({ error: 'Failed to bulk delete products: ' + err.message });
   }
 });
 

@@ -457,3 +457,97 @@ test('DELETE /api/products/:id deletes stock-only products permanently and hides
     await prisma.product.deleteMany({ where: { id: { in: [stockOnlyProd.id, invoicedProd.id] } } });
   }
 });
+
+test('POST /api/products/bulk-delete deletes unused items and archives invoiced items in one batch', async () => {
+  const productsRoutes = require('../src/routes/products.routes');
+  const adminUser = await prisma.user.findFirst({ where: { role: 'ADMIN' } });
+  const stamp = Date.now();
+  const tag = `BDEL${stamp}`;
+
+  const unusedProd = await prisma.product.create({
+    data: {
+      name: `${tag} Unused`,
+      sku: `SP-${tag}-1`,
+      barcode: `8908051${String(stamp).slice(-6)}`,
+      sellingPrice: 300,
+      mrp: 300,
+      currentStock: 4,
+    },
+  });
+  await prisma.stockMovement.create({
+    data: {
+      productId: unusedProd.id,
+      type: 'OPENING',
+      quantity: 4,
+      balanceAfter: 4,
+      referenceType: 'BULK_IMPORT',
+    },
+  });
+
+  const billedProd = await prisma.product.create({
+    data: {
+      name: `${tag} Billed`,
+      sku: `SP-${tag}-2`,
+      barcode: `8908052${String(stamp).slice(-6)}`,
+      sellingPrice: 600,
+      mrp: 600,
+      currentStock: 2,
+    },
+  });
+  const inv = await prisma.invoice.create({
+    data: {
+      invoiceNumber: `CA-${tag}`,
+      customerName: 'Bulk Delete Test',
+      subtotal: 600,
+      grandTotal: 600,
+      paidAmount: 600,
+      balanceAmount: 0,
+      items: {
+        create: [
+          {
+            productId: billedProd.id,
+            productName: billedProd.name,
+            sku: billedProd.sku,
+            hsnCode: '9701',
+            quantity: 1,
+            unitPrice: 600,
+            mrp: 600,
+            taxRate: 0,
+            taxableAmount: 600,
+            totalAmount: 600,
+          },
+        ],
+      },
+    },
+  });
+
+  try {
+    const emptyRes = await invokeRoute(productsRoutes, {
+      method: 'POST',
+      path: '/bulk-delete',
+      user: adminUser,
+      body: { ids: [] },
+    });
+    assert.equal(emptyRes.status, 400);
+
+    const bulkRes = await invokeRoute(productsRoutes, {
+      method: 'POST',
+      path: '/bulk-delete',
+      user: adminUser,
+      body: { ids: [unusedProd.id, billedProd.id, 'non-existent-id'] },
+    });
+    assert.equal(bulkRes.status, 200);
+    assert.equal(bulkRes.json.deletedCount, 1);
+    assert.equal(bulkRes.json.archivedCount, 1);
+    assert.equal(bulkRes.json.missingCount, 1);
+
+    assert.equal(await prisma.product.findUnique({ where: { id: unusedProd.id } }), null);
+    const archived = await prisma.product.findUnique({ where: { id: billedProd.id } });
+    assert.equal(archived.status, 'DISCONTINUED');
+  } finally {
+    await prisma.stockMovement.deleteMany({ where: { productId: { in: [unusedProd.id, billedProd.id] } } });
+    await prisma.invoiceItem.deleteMany({ where: { invoiceId: inv.id } });
+    await prisma.invoice.delete({ where: { id: inv.id } }).catch(() => {});
+    await prisma.product.deleteMany({ where: { id: { in: [unusedProd.id, billedProd.id] } } });
+  }
+});

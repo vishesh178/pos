@@ -56,6 +56,7 @@ export default function ProductsPage() {
   const [barcodeProduct, setBarcodeProduct] = useState(null);
   const [barcodeProductsList, setBarcodeProductsList] = useState([]);
   const [selectedProductIds, setSelectedProductIds] = useState(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isCatalogPdfModalOpen, setIsCatalogPdfModalOpen] = useState(false);
   const [catalogPdfProducts, setCatalogPdfProducts] = useState([]);
@@ -69,12 +70,18 @@ export default function ProductsPage() {
     });
   };
 
+  const allPageSelected = products.length > 0 && products.every((p) => selectedProductIds.has(p.id));
+
   const toggleSelectAll = () => {
-    if (products.length > 0 && selectedProductIds.size === products.length) {
-      setSelectedProductIds(new Set());
-    } else {
-      setSelectedProductIds(new Set(products.map((p) => p.id)));
-    }
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        products.forEach((p) => next.delete(p.id));
+      } else {
+        products.forEach((p) => next.add(p.id));
+      }
+      return next;
+    });
   };
 
   const handleOpenBatchBarcodes = () => {
@@ -210,6 +217,19 @@ export default function ProductsPage() {
     setIsBarcodeModalOpen(true);
   };
 
+  const finishProductDeletion = (removedIds, message) => {
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      removedIds.forEach((id) => next.delete(id));
+      return next;
+    });
+    invalidateCache('/api/products/categories');
+    fetchCategories();
+    fetchProducts();
+    window.dispatchEvent(new CustomEvent('inventory-updated'));
+    alert(message || 'Product removed');
+  };
+
   const handleDelete = async (id, name) => {
     if (!window.confirm(`Are you sure you want to delete or discontinue "${name}"?`)) return;
 
@@ -222,19 +242,38 @@ export default function ProductsPage() {
       if (!res.ok) {
         throw new Error(data.error || 'Failed to delete product');
       }
-      setSelectedProductIds((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      invalidateCache('/api/products/categories');
-      fetchCategories();
-      fetchProducts();
-      window.dispatchEvent(new CustomEvent('inventory-updated'));
-      alert(data.message || 'Product removed');
+      finishProductDeletion([id], data.message);
     } catch (err) {
       alert('Failed to delete product: ' + err.message);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedProductIds);
+    if (ids.length === 0 || bulkDeleting) return;
+    if (!window.confirm(`Delete or discontinue ${ids.length} selected product${ids.length === 1 ? '' : 's'}?\n\nUnused items are permanently deleted; items linked to past bills/records are marked DISCONTINUED.`)) {
+      return;
+    }
+
+    setBulkDeleting(true);
+    try {
+      const res = await fetch('/api/products/bulk-delete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ ids }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete selected products');
+      }
+      finishProductDeletion(ids, data.message);
+    } catch (err) {
+      alert('Failed to delete selected products: ' + err.message);
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -328,6 +367,19 @@ export default function ProductsPage() {
             <Printer className="w-3.5 h-3.5" />
             <span>Print Labels {selectedProductIds.size > 0 ? `(${selectedProductIds.size})` : ''}</span>
           </button>
+
+          {selectedProductIds.size > 0 && hasPermission(['ADMIN', 'MANAGER']) && (
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={handleBulkDelete}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800/80 text-rose-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              title="Delete or discontinue selected products"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{bulkDeleting ? 'Deleting...' : `Delete Selected (${selectedProductIds.size})`}</span>
+            </button>
+          )}
 
           <button
             onClick={() => navigate('/wholesale-catalog')}
@@ -429,6 +481,28 @@ export default function ProductsPage() {
 
       {/* MOBILE-FIRST VIEW: Touch-Friendly Product Cards (< 768px) */}
       <div className="md:hidden space-y-3">
+        {!loading && products.length > 0 && (
+          <div className="flex items-center justify-between px-3 py-2 bg-stone-900 border border-stone-800 rounded-xl text-xs">
+            <label className="flex items-center gap-2 text-stone-300 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allPageSelected}
+                onChange={toggleSelectAll}
+                className="w-4 h-4 rounded text-amber-500 bg-stone-950 border-stone-700 cursor-pointer"
+              />
+              <span>{allPageSelected ? 'Deselect Page' : `Select All on Page (${products.length})`}</span>
+            </label>
+            {selectedProductIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedProductIds(new Set())}
+                className="text-amber-400 font-semibold"
+              >
+                Clear ({selectedProductIds.size})
+              </button>
+            )}
+          </div>
+        )}
         {loading ? (
           <div className="p-8 text-center text-stone-400 bg-stone-900 border border-stone-800 rounded-2xl">
             <div className="w-7 h-7 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
@@ -613,7 +687,7 @@ export default function ProductsPage() {
                 <th className="w-10 px-4 py-3.5 text-center">
                   <input
                     type="checkbox"
-                    checked={products.length > 0 && selectedProductIds.size === products.length}
+                    checked={allPageSelected}
                     onChange={toggleSelectAll}
                     className="w-3.5 h-3.5 rounded text-amber-500 bg-stone-950 border-stone-700 cursor-pointer"
                     title="Select All"
