@@ -19,6 +19,7 @@ import {
   MapPin,
   ChevronLeft,
   ChevronRight,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import CustomerLedgerModal from '../components/customers/CustomerLedgerModal';
@@ -34,6 +35,8 @@ export default function CustomersPage() {
   const [filterOnlyDue, setFilterOnlyDue] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   // Add / Edit Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -130,6 +133,77 @@ export default function CustomersPage() {
     const start = (currentPage - 1) * pageSize;
     return filteredCustomers.slice(start, start + pageSize);
   }, [filteredCustomers, currentPage, pageSize]);
+
+  const toggleSelectCustomer = (id) => {
+    setSelectedCustomerIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllCustomers = (visibleList) => {
+    const allSelected = visibleList.length > 0 && visibleList.every((c) => selectedCustomerIds.has(c.id));
+    setSelectedCustomerIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) visibleList.forEach((c) => next.delete(c.id));
+      else visibleList.forEach((c) => next.add(c.id));
+      return next;
+    });
+  };
+
+  const finishCustomerDeletion = (removedIds, message) => {
+    setSelectedCustomerIds((prev) => {
+      const next = new Set(prev);
+      removedIds.forEach((id) => next.delete(id));
+      return next;
+    });
+    fetchCustomers();
+    alert(message || 'Customer removed');
+  };
+
+  const handleDeleteCustomer = async (c) => {
+    const balanceNote = c.currentBalance > 0 ? `\n\nNote: Pending balance is ₹${c.currentBalance.toFixed(2)}.` : '';
+    if (!window.confirm(`Delete customer "${c.name}"?${balanceNote}\n\nPast invoices and estimates will be preserved.`)) return;
+
+    try {
+      const res = await fetch(`/api/customers/${c.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to delete customer');
+      finishCustomerDeletion([c.id], data.message);
+    } catch (err) {
+      alert('Failed to delete customer: ' + err.message);
+    }
+  };
+
+  const handleBulkDeleteCustomers = async () => {
+    const ids = Array.from(selectedCustomerIds);
+    if (ids.length === 0 || bulkDeleting) return;
+    if (!window.confirm(`Delete ${ids.length} selected customer${ids.length === 1 ? '' : 's'}?\n\nPast invoices and estimates will be preserved.`)) return;
+
+    setBulkDeleting(true);
+    try {
+      const res = await fetch('/api/customers/bulk-delete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ ids }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to delete selected customers');
+      finishCustomerDeletion(ids, data.message);
+    } catch (err) {
+      alert('Failed to delete selected customers: ' + err.message);
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
 
   // Open Add Modal
   const handleOpenAdd = () => {
@@ -295,7 +369,19 @@ export default function CustomersPage() {
         </div>
 
         {hasPermission(['ADMIN', 'MANAGER', 'BILLING']) && (
-          <div className="self-start sm:self-auto flex items-center gap-2">
+          <div className="self-start sm:self-auto flex flex-wrap items-center gap-2">
+            {selectedCustomerIds.size > 0 && hasPermission(['ADMIN', 'MANAGER']) && (
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={handleBulkDeleteCustomers}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800/80 text-rose-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                title="Delete all selected customers"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{bulkDeleting ? 'Deleting...' : `Delete Selected (${selectedCustomerIds.size})`}</span>
+              </button>
+            )}
             <button
               onClick={async () => {
                 setIsExporting(true);
@@ -442,6 +528,32 @@ export default function CustomersPage() {
 
       {/* MOBILE-FIRST VIEW: Touch-Friendly Customer Cards (< 768px) */}
       <div className="md:hidden space-y-3">
+        {!loading && filteredCustomers.length > 0 && hasPermission(['ADMIN', 'MANAGER']) && (
+          <div className="flex items-center justify-between px-3 py-2 bg-stone-900 border border-stone-800 rounded-xl text-xs">
+            <label className="flex items-center gap-2 text-stone-300 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={filteredCustomers.length > 0 && filteredCustomers.every((c) => selectedCustomerIds.has(c.id))}
+                onChange={() => toggleSelectAllCustomers(filteredCustomers)}
+                className="w-4 h-4 rounded text-amber-500 bg-stone-950 border-stone-700 cursor-pointer"
+              />
+              <span>
+                {filteredCustomers.every((c) => selectedCustomerIds.has(c.id))
+                  ? 'Deselect All'
+                  : `Select All (${filteredCustomers.length})`}
+              </span>
+            </label>
+            {selectedCustomerIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedCustomerIds(new Set())}
+                className="text-amber-400 font-semibold"
+              >
+                Clear ({selectedCustomerIds.size})
+              </button>
+            )}
+          </div>
+        )}
         {loading ? (
           <div className="p-8 text-center text-stone-400 bg-stone-900 border border-stone-800 rounded-2xl">
             <div className="w-7 h-7 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
@@ -465,10 +577,19 @@ export default function CustomersPage() {
               >
                 {/* Card Top: Name & Badges */}
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="font-serif font-bold text-base text-stone-100 leading-snug">
-                      {c.name}
-                    </h3>
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {hasPermission(['ADMIN', 'MANAGER']) && (
+                      <input
+                        type="checkbox"
+                        checked={selectedCustomerIds.has(c.id)}
+                        onChange={() => toggleSelectCustomer(c.id)}
+                        className="w-4 h-4 mt-1 rounded text-amber-500 bg-stone-950 border-stone-700 cursor-pointer shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <h3 className="font-serif font-bold text-base text-stone-100 leading-snug">
+                        {c.name}
+                      </h3>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
                       <span
                         className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${
@@ -498,6 +619,7 @@ export default function CustomersPage() {
                           PAN: {c.panNo}
                         </span>
                       )}
+                    </div>
                     </div>
                   </div>
 
@@ -592,6 +714,16 @@ export default function CustomersPage() {
                   >
                     Edit
                   </button>
+                  {hasPermission(['ADMIN', 'MANAGER']) && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCustomer(c)}
+                      className="py-2 px-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-900 border border-rose-800/60 text-rose-300 text-xs font-semibold cursor-pointer"
+                      title="Delete customer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -605,6 +737,17 @@ export default function CustomersPage() {
           <table className="w-full text-left text-xs">
             <thead className="bg-stone-950/90 border-b border-stone-800 text-[10px] uppercase font-bold text-stone-400 tracking-wider">
               <tr>
+                {hasPermission(['ADMIN', 'MANAGER']) && (
+                  <th className="w-10 px-4 py-3.5 text-center">
+                    <input
+                      type="checkbox"
+                      checked={paginatedCustomers.length > 0 && paginatedCustomers.every((c) => selectedCustomerIds.has(c.id))}
+                      onChange={() => toggleSelectAllCustomers(paginatedCustomers)}
+                      className="w-3.5 h-3.5 rounded text-amber-500 bg-stone-950 border-stone-700 cursor-pointer"
+                      title="Select all on page"
+                    />
+                  </th>
+                )}
                 <th className="px-5 py-3.5">Customer & Address</th>
                 <th className="px-4 py-3.5">Contact Details</th>
                 <th className="px-4 py-3.5">Tax & Tier</th>
@@ -617,20 +760,35 @@ export default function CustomersPage() {
             <tbody className="divide-y divide-stone-800/70 text-stone-300">
               {loading ? (
                 <tr>
-                  <td colSpan="7" className="text-center py-12 text-stone-400">
+                  <td colSpan={hasPermission(['ADMIN', 'MANAGER']) ? 8 : 7} className="text-center py-12 text-stone-400">
                     <div className="w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
                     <span className="text-xs">Loading customer directory...</span>
                   </td>
                 </tr>
               ) : filteredCustomers.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="text-center py-12 text-stone-400">
+                  <td colSpan={hasPermission(['ADMIN', 'MANAGER']) ? 8 : 7} className="text-center py-12 text-stone-400">
                     No customers found matching filter.
                   </td>
                 </tr>
               ) : (
                 paginatedCustomers.map((c) => (
-                  <tr key={c.id} className="hover:bg-stone-800/40 transition-colors">
+                  <tr
+                    key={c.id}
+                    className={`hover:bg-stone-800/40 transition-colors ${
+                      selectedCustomerIds.has(c.id) ? 'bg-amber-950/15' : ''
+                    }`}
+                  >
+                    {hasPermission(['ADMIN', 'MANAGER']) && (
+                      <td className="px-4 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedCustomerIds.has(c.id)}
+                          onChange={() => toggleSelectCustomer(c.id)}
+                          className="w-3.5 h-3.5 rounded text-amber-500 bg-stone-950 border-stone-700 cursor-pointer"
+                        />
+                      </td>
+                    )}
                     {/* Customer Name & Address */}
                     <td className="px-5 py-3">
                       <button
@@ -779,6 +937,16 @@ export default function CustomersPage() {
                         >
                           Edit
                         </button>
+                        {hasPermission(['ADMIN', 'MANAGER']) && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomer(c)}
+                            className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-400 hover:text-rose-200 border border-rose-800/60 transition-colors cursor-pointer"
+                            title="Delete customer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

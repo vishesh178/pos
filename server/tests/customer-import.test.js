@@ -334,3 +334,62 @@ test('Smart Multi-Entity Master Account Import - Routes to Suppliers, Customers 
     await prisma.generalAccount.deleteMany({ where: { name: { in: allNames } } });
   }
 });
+
+test('DELETE /api/customers/:id and POST /api/customers/bulk-delete delete customers while preserving invoices', async () => {
+  const customersRoutes = require('../src/routes/customers.routes');
+  const adminUser = await prisma.user.findFirst({ where: { role: 'ADMIN' } });
+  const stamp = Date.now();
+
+  const c1 = await prisma.customer.create({ data: { name: `CDEL-1-${stamp}`, mobile: '9999900001' } });
+  const c2 = await prisma.customer.create({ data: { name: `CDEL-2-${stamp}`, mobile: '9999900002' } });
+  const c3 = await prisma.customer.create({ data: { name: `CDEL-3-${stamp}`, mobile: '9999900003' } });
+
+  const inv = await prisma.invoice.create({
+    data: {
+      invoiceNumber: `CA-CDEL-${stamp}`,
+      customerId: c2.id,
+      customerName: c2.name,
+      customerMobile: c2.mobile,
+      subtotal: 500,
+      grandTotal: 500,
+      paidAmount: 500,
+      balanceAmount: 0,
+    },
+  });
+
+  const invoke = async ({ method, path, params = {}, body = {} }) => {
+    const layer = customersRoutes.stack.find(
+      (l) => l.route && l.route.path === path && l.route.methods[method.toLowerCase()]
+    );
+    assert.ok(layer, `Route ${method} ${path} not found`);
+    let status = 200;
+    let jsonBody;
+    await layer.route.stack[layer.route.stack.length - 1].handle(
+      { method, params, body, user: adminUser, logAudit: () => {} },
+      { status(c) { status = c; return this; }, json(v) { jsonBody = v; } }
+    );
+    return { status, json: jsonBody };
+  };
+
+  try {
+    const single = await invoke({ method: 'DELETE', path: '/:id', params: { id: c1.id } });
+    assert.equal(single.status, 200);
+    assert.equal(single.json.deleted, true);
+    assert.equal(await prisma.customer.findUnique({ where: { id: c1.id } }), null);
+
+    const bulk = await invoke({ method: 'POST', path: '/bulk-delete', body: { ids: [c2.id, c3.id, 'missing-id'] } });
+    assert.equal(bulk.status, 200);
+    assert.equal(bulk.json.deletedCount, 2);
+    assert.equal(bulk.json.missingCount, 1);
+    assert.equal(await prisma.customer.findUnique({ where: { id: c2.id } }), null);
+    assert.equal(await prisma.customer.findUnique({ where: { id: c3.id } }), null);
+
+    const preservedInv = await prisma.invoice.findUnique({ where: { id: inv.id } });
+    assert.ok(preservedInv, 'Invoice must still exist after customer deletion');
+    assert.equal(preservedInv.customerId, null);
+    assert.equal(preservedInv.customerName, c2.name);
+  } finally {
+    await prisma.invoice.delete({ where: { id: inv.id } }).catch(() => {});
+    await prisma.customer.deleteMany({ where: { id: { in: [c1.id, c2.id, c3.id] } } });
+  }
+});

@@ -12,13 +12,13 @@ import {
   CheckCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import ProductSearchPicker from '../components/common/ProductSearchPicker';
 
 export default function InventoryPage() {
   const { token, hasPermission, user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
   const [overview, setOverview] = useState(null);
   const [movements, setMovements] = useState([]);
-  const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
 
   // Stock Adjustment Modal
@@ -29,6 +29,7 @@ export default function InventoryPage() {
     quantity: 1,
     notes: '',
   });
+  const [selectedProduct, setSelectedProduct] = useState(null);
   const [adjustError, setAdjustError] = useState('');
   const [adjustSubmitting, setAdjustSubmitting] = useState(false);
 
@@ -56,21 +57,9 @@ export default function InventoryPage() {
     }
   };
 
-  const fetchProductsList = async () => {
-    try {
-      const res = await fetch('/api/products', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      const data = await res.json();
-      setProducts(data);
-    } catch (err) {
-      console.error('Failed to fetch products for adjustment:', err);
-    }
-  };
-
   const loadData = async () => {
     setLoading(true);
-    await Promise.all([fetchOverview(), fetchMovements(), fetchProductsList()]);
+    await Promise.all([fetchOverview(), fetchMovements()]);
     setLoading(false);
   };
 
@@ -83,6 +72,10 @@ export default function InventoryPage() {
 
   const handleAdjustSubmit = async (e) => {
     e.preventDefault();
+    if (!adjustForm.productId) {
+      setAdjustError('Please search and select a product.');
+      return;
+    }
     setAdjustError('');
     setAdjustSubmitting(true);
 
@@ -100,6 +93,7 @@ export default function InventoryPage() {
       if (!res.ok) throw new Error(data.error || 'Adjustment failed');
 
       setIsAdjustModalOpen(false);
+      setSelectedProduct(null);
       setAdjustForm({ productId: '', type: 'DAMAGE_OUTWARD', quantity: 1, notes: '' });
       loadData();
       window.dispatchEvent(new CustomEvent('inventory-updated'));
@@ -157,8 +151,10 @@ export default function InventoryPage() {
           {hasPermission(['ADMIN', 'MANAGER', 'INVENTORY']) && (
             <button
               onClick={() => {
+                setSelectedProduct(null);
+                setAdjustError('');
                 setAdjustForm({
-                  productId: products[0]?.id || '',
+                  productId: '',
                   type: 'DAMAGE_OUTWARD',
                   quantity: 1,
                   notes: '',
@@ -378,19 +374,16 @@ export default function InventoryPage() {
             <form onSubmit={handleAdjustSubmit} className="space-y-4 mt-4 text-xs">
               <div>
                 <label className="block font-semibold text-stone-300 mb-1">Select Product *</label>
-                <select
-                  required
-                  value={adjustForm.productId}
-                  onChange={(e) => setAdjustForm({ ...adjustForm, productId: e.target.value })}
-                  className="w-full px-3 py-2 bg-stone-950 border border-stone-700 rounded-xl text-stone-100 text-sm focus:border-amber-500 focus:outline-none"
-                >
-                  <option value="">Select a décor product</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.sku}) — Stock: {p.currentStock}
-                    </option>
-                  ))}
-                </select>
+                <ProductSearchPicker
+                  autoFocus
+                  selectedProduct={selectedProduct}
+                  token={token}
+                  onSelect={(prod) => {
+                    setSelectedProduct(prod);
+                    setAdjustForm({ ...adjustForm, productId: prod ? prod.id : '' });
+                    if (prod) setAdjustError('');
+                  }}
+                />
               </div>
 
               <div>

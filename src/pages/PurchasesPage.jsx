@@ -12,6 +12,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import ProductSearchPicker from '../components/common/ProductSearchPicker';
 
 export default function PurchasesPage() {
   const { token, hasPermission } = useAuth();
@@ -20,8 +21,8 @@ export default function PurchasesPage() {
   const [bills, setBills] = useState([]);
   const [orders, setOrders] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
-  const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [supplierSearch, setSupplierSearch] = useState('');
 
   // Modals state
   const [isSupplierModalOpen, setIsSupplierModalOpen] = useState(false);
@@ -47,7 +48,7 @@ export default function PurchasesPage() {
     purchaseOrderId: '',
     paidAmount: 0,
     notes: '',
-    items: [{ productId: '', quantity: 1, unitCost: 1000, taxRate: 18 }],
+    items: [{ productId: '', product: null, quantity: 1, unitCost: 1000, taxRate: 18 }],
   });
 
   // PO Form
@@ -64,24 +65,21 @@ export default function PurchasesPage() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [resBills, resOrders, resSuppliers, resProducts] = await Promise.all([
+      const [resBills, resOrders, resSuppliers] = await Promise.all([
         fetch('/api/purchases/bills'),
         fetch('/api/purchases/orders'),
         fetch('/api/purchases/suppliers'),
-        fetch('/api/products'),
       ]);
 
-      const [dataBills, dataOrders, dataSuppliers, dataProducts] = await Promise.all([
+      const [dataBills, dataOrders, dataSuppliers] = await Promise.all([
         resBills.json(),
         resOrders.json(),
         resSuppliers.json(),
-        resProducts.json(),
       ]);
 
-      setBills(dataBills);
-      setOrders(dataOrders);
-      setSuppliers(dataSuppliers);
-      setProducts(dataProducts);
+      setBills(Array.isArray(dataBills) ? dataBills : []);
+      setOrders(Array.isArray(dataOrders) ? dataOrders : []);
+      setSuppliers(Array.isArray(dataSuppliers) ? dataSuppliers : []);
     } catch (err) {
       console.error('Failed to load purchases data:', err);
     } finally {
@@ -130,28 +128,41 @@ export default function PurchasesPage() {
 
   const handleCreateBill = async (e) => {
     e.preventDefault();
+    if (!billForm.supplierId) {
+      setFormError('Please search and select a supplier.');
+      return;
+    }
+    if (billForm.items.some((it) => !it.productId)) {
+      setFormError('Please search and select a product for every row.');
+      return;
+    }
     setFormError('');
     setSubmitting(true);
     try {
+      const payload = {
+        ...billForm,
+        items: billForm.items.map(({ product, ...rest }) => rest),
+      };
       const res = await fetch('/api/purchases/bills', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(billForm),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to record purchase bill');
 
       setIsBillModalOpen(false);
+      setSupplierSearch('');
       setBillForm({
         supplierId: '',
         supplierBillNumber: '',
         purchaseOrderId: '',
         paidAmount: 0,
         notes: '',
-        items: [{ productId: products[0]?.id || '', quantity: 1, unitCost: 1000, taxRate: 18 }],
+        items: [{ productId: '', product: null, quantity: 1, unitCost: 1000, taxRate: 18 }],
       });
       loadAll();
       window.dispatchEvent(new CustomEvent('inventory-updated'));
@@ -221,7 +232,7 @@ export default function PurchasesPage() {
                     supplierId: suppliers[0]?.id || '',
                     expectedDate: '',
                     notes: '',
-                    items: [{ productId: products[0]?.id || '', quantity: 5, unitCost: 1000, taxRate: 18 }],
+                    items: [{ productId: '', quantity: 5, unitCost: 1000, taxRate: 18 }],
                   });
                   setFormError('');
                   setIsPoModalOpen(true);
@@ -232,13 +243,14 @@ export default function PurchasesPage() {
               </button>
               <button
                 onClick={() => {
+                  setSupplierSearch('');
                   setBillForm({
-                    supplierId: suppliers[0]?.id || '',
+                    supplierId: '',
                     supplierBillNumber: '',
                     purchaseOrderId: '',
                     paidAmount: 0,
                     notes: '',
-                    items: [{ productId: products[0]?.id || '', quantity: 2, unitCost: 1000, taxRate: 18 }],
+                    items: [{ productId: '', product: null, quantity: 2, unitCost: 1000, taxRate: 18 }],
                   });
                   setFormError('');
                   setIsBillModalOpen(true);
@@ -466,22 +478,83 @@ export default function PurchasesPage() {
             )}
 
             <form onSubmit={handleCreateBill} className="space-y-4 mt-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-stone-300 mb-1">Supplier *</label>
-                  <select
-                    required
-                    value={billForm.supplierId}
-                    onChange={(e) => setBillForm({ ...billForm, supplierId: e.target.value })}
-                    className="w-full px-3 py-2 bg-stone-950 border border-stone-700 rounded-xl text-stone-100 text-sm"
-                  >
-                    <option value="">Select Supplier</option>
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+                  {(() => {
+                    const selectedSupplier = suppliers.find((s) => s.id === billForm.supplierId);
+                    if (selectedSupplier) {
+                      return (
+                        <div className="flex items-center justify-between gap-2 px-3 py-2 bg-stone-950 border border-amber-500/60 rounded-xl">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-stone-100 text-xs truncate">{selectedSupplier.name}</p>
+                            {selectedSupplier.mobile && (
+                              <p className="text-[10px] font-mono text-stone-400 truncate">{selectedSupplier.mobile}</p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setBillForm({ ...billForm, supplierId: '' })}
+                            className="px-2 py-0.5 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-300 text-[11px] font-semibold shrink-0 cursor-pointer"
+                          >
+                            Change
+                          </button>
+                        </div>
+                      );
+                    }
+                    const q = supplierSearch.trim().toLowerCase();
+                    const filteredSuppliers = q
+                      ? suppliers.filter(
+                          (s) =>
+                            s.name?.toLowerCase().includes(q) ||
+                            s.mobile?.toLowerCase().includes(q) ||
+                            s.gstin?.toLowerCase().includes(q)
+                        )
+                      : suppliers;
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-2.5" />
+                          <input
+                            type="text"
+                            value={supplierSearch}
+                            onChange={(e) => setSupplierSearch(e.target.value)}
+                            placeholder="Search supplier by name, mobile, GST..."
+                            className="w-full pl-8 pr-8 py-2 bg-stone-950 border border-stone-700 rounded-xl text-stone-100 text-xs focus:border-amber-500 focus:outline-none"
+                          />
+                          {supplierSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setSupplierSearch('')}
+                              className="absolute right-2.5 top-2 text-stone-400 hover:text-stone-200 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="max-h-36 overflow-y-auto bg-stone-950 border border-stone-800 rounded-xl divide-y divide-stone-800/70">
+                          {filteredSuppliers.length === 0 ? (
+                            <p className="p-2.5 text-center text-stone-500 text-xs">No matching suppliers found.</p>
+                          ) : (
+                            filteredSuppliers.slice(0, 50).map((s) => (
+                              <button
+                                key={s.id}
+                                type="button"
+                                onClick={() => {
+                                  setBillForm({ ...billForm, supplierId: s.id });
+                                  setFormError('');
+                                }}
+                                className="w-full px-3 py-2 text-left hover:bg-stone-800/70 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                              >
+                                <span className="font-medium text-stone-100 truncate">{s.name}</span>
+                                <span className="text-[10px] font-mono text-stone-400 shrink-0">{s.mobile || ''}</span>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div>
                   <label className="block font-semibold text-stone-300 mb-1">Supplier Invoice #</label>
@@ -500,28 +573,28 @@ export default function PurchasesPage() {
                 <label className="block font-semibold text-stone-300 mb-1">Received Products & Costs</label>
                 <div className="space-y-2">
                   {billForm.items.map((it, idx) => (
-                    <div key={idx} className="p-3 bg-stone-950 border border-stone-800 rounded-xl grid grid-cols-12 gap-2 items-center">
-                      <div className="col-span-5">
-                        <select
-                          required
-                          value={it.productId}
-                          onChange={(e) => {
+                    <div key={idx} className="p-3 bg-stone-950 border border-stone-800 rounded-xl grid grid-cols-12 gap-2 items-start">
+                      <div className="col-span-12 sm:col-span-6">
+                        <ProductSearchPicker
+                          compact
+                          selectedProduct={it.product}
+                          token={token}
+                          placeholder="Search product, SKU, or barcode..."
+                          onSelect={(prod) => {
                             const next = [...billForm.items];
-                            next[idx].productId = e.target.value;
+                            next[idx] = {
+                              ...next[idx],
+                              productId: prod ? prod.id : '',
+                              product: prod || null,
+                              unitCost: prod?.purchasePrice > 0 ? prod.purchasePrice : next[idx].unitCost,
+                            };
                             setBillForm({ ...billForm, items: next });
+                            if (prod) setFormError('');
                           }}
-                          className="w-full px-2 py-1.5 bg-stone-900 border border-stone-700 rounded-lg text-stone-100 text-xs"
-                        >
-                          <option value="">Select Product to Inward</option>
-                          {products.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name} ({p.sku})
-                            </option>
-                          ))}
-                        </select>
+                        />
                       </div>
 
-                      <div className="col-span-2">
+                      <div className="col-span-4 sm:col-span-2">
                         <input
                           type="number"
                           min="1"
@@ -536,7 +609,7 @@ export default function PurchasesPage() {
                         />
                       </div>
 
-                      <div className="col-span-3">
+                      <div className="col-span-5 sm:col-span-2">
                         <input
                           type="number"
                           step="0.01"
@@ -551,7 +624,7 @@ export default function PurchasesPage() {
                         />
                       </div>
 
-                      <div className="col-span-2 text-right">
+                      <div className="col-span-3 sm:col-span-2 text-right pt-1.5">
                         <span className="font-mono font-bold text-amber-400">
                           ₹{(it.quantity * it.unitCost * 1.18).toFixed(0)}
                         </span>

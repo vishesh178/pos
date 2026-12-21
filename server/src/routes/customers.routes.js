@@ -970,5 +970,87 @@ router.put('/:id', authenticateToken, requireRole(['ADMIN', 'MANAGER', 'BILLING'
   }
 });
 
+const SQLITE_IN_CHUNK = 250;
+
+/**
+ * Deletes customers by ID in chunks. Linked invoices, estimates, and payments have
+ * ON DELETE SET NULL foreign keys and retain customerName/mobile/gstin snapshots.
+ */
+async function deleteCustomersByIds(rawIds, req) {
+  const uniqueIds = [...new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) {
+    return { existing: [], deletedCount: 0, missingCount: 0 };
+  }
+
+  const existing = [];
+  for (let i = 0; i < uniqueIds.length; i += SQLITE_IN_CHUNK) {
+    const chunk = uniqueIds.slice(i, i + SQLITE_IN_CHUNK);
+    const found = await prisma.customer.findMany({
+      where: { id: { in: chunk } },
+      select: { id: true, name: true },
+    });
+    existing.push(...found);
+  }
+
+  if (existing.length === 0) {
+    return { existing: [], deletedCount: 0, missingCount: uniqueIds.length };
+  }
+
+  const existingIds = existing.map((c) => c.id);
+  await prisma.$transaction(async (tx) => {
+    for (let i = 0; i < existingIds.length; i += SQLITE_IN_CHUNK) {
+      const chunk = existingIds.slice(i, i + SQLITE_IN_CHUNK);
+      await tx.customer.deleteMany({ where: { id: { in: chunk } } });
+    }
+  });
+
+  if (existing.length === 1) {
+    req.logAudit('DELETE_CUSTOMER', 'CUSTOMER', existing[0].id, { name: existing[0].name });
+  } else {
+    req.logAudit('BULK_DELETE_CUSTOMERS', 'CUSTOMER', null, { deletedCount: existing.length });
+  }
+
+  return {
+    existing,
+    deletedCount: existing.length,
+    missingCount: uniqueIds.length - existing.length,
+  };
+}
+
+// DELETE /api/customers/:id - Delete single customer
+router.delete('/:id', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
+  try {
+    const result = await deleteCustomersByIds([req.params.id], req);
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ error: 'Customer not found.' });
+    }
+    res.json({ success: true, deleted: true, message: 'Customer deleted permanently.' });
+  } catch (err) {
+    console.error('Delete customer error:', err);
+    res.status(500).json({ error: 'Failed to delete customer: ' + err.message });
+  }
+});
+
+// POST /api/customers/bulk-delete - Delete multiple selected customers in one request
+router.post('/bulk-delete', authenticateToken, requireRole(['ADMIN', 'MANAGER']), async (req, res) => {
+  try {
+    const { ids } = req.body;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ error: 'Select at least one customer to delete.' });
+    }
+
+    const result = await deleteCustomersByIds(ids, req);
+    res.json({
+      success: true,
+      deletedCount: result.deletedCount,
+      missingCount: result.missingCount,
+      message: result.deletedCount > 0 ? `${result.deletedCount} customer(s) deleted.` : 'No matching customers found.',
+    });
+  } catch (err) {
+    console.error('Bulk delete customers error:', err);
+    res.status(500).json({ error: 'Failed to bulk delete customers: ' + err.message });
+  }
+});
+
 module.exports = router;
 

@@ -80,6 +80,7 @@ export default function POSPage() {
     addToCart,
     updateQuantity,
     updateItemDiscount,
+    updateItemPrice,
     removeFromCart,
     clearCart,
     editingInvoice,
@@ -96,6 +97,28 @@ export default function POSPage() {
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [mobileTab, setMobileTab] = useState('catalog'); // 'catalog' | 'cart'
   const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [priceDrafts, setPriceDrafts] = useState({});
+
+  const handleItemPriceChange = (productId, val) => {
+    setPriceDrafts((prev) => ({ ...prev, [productId]: val }));
+    if (val === '') {
+      updateItemPrice(productId, 0);
+      return;
+    }
+    const parsed = parseFloat(val);
+    if (!Number.isNaN(parsed) && parsed >= 0) {
+      updateItemPrice(productId, parsed);
+    }
+  };
+
+  const clearPriceDraft = (productId) => {
+    setPriceDrafts((prev) => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
 
   const handleBarcodeProductScanned = useCallback(
     (product) => {
@@ -1210,16 +1233,32 @@ export default function POSPage() {
                     />
                   </div>
 
-                  {/* Price Calculation */}
-                  <div className="text-right">
+                  {/* Price Calculation & Bill-Only Unit Price Override */}
+                  <div className="text-right space-y-1">
                     <div className="font-mono font-bold text-xs text-amber-400">
                       ₹{Math.max(0, item.unitPrice * item.quantity - (item.discountAmount || 0)).toFixed(2)}
                     </div>
-                    <div className="text-[10px] text-stone-400 font-mono">
-                      {item.mrp && item.mrp > item.unitPrice && (
-                        <span className="line-through text-stone-500 mr-1.5">₹{item.mrp.toFixed(2)}</span>
+                    <div className="flex items-center justify-end gap-1.5 text-[10px] text-stone-400 font-mono">
+                      {item.mrp > 0 && item.mrp !== item.unitPrice && (
+                        <span className="line-through text-stone-500">₹{item.mrp.toFixed(2)}</span>
                       )}
-                      @ ₹{item.unitPrice.toFixed(2)}
+                      <label
+                        className="inline-flex items-center gap-0.5 bg-stone-900 border border-stone-700 focus-within:border-amber-500 rounded-md px-1.5 py-0.5 text-stone-300"
+                        title="Edit unit rate for this bill only (catalog price stays unchanged)"
+                      >
+                        <span className="text-stone-500">@₹</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={priceDrafts[item.productId] ?? item.unitPrice}
+                          onChange={(e) => handleItemPriceChange(item.productId, e.target.value)}
+                          onBlur={() => clearPriceDraft(item.productId)}
+                          onFocus={(e) => e.target.select()}
+                          aria-label={`Unit price for ${item.productName}`}
+                          className="w-16 bg-transparent text-right font-bold text-stone-100 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        />
+                      </label>
                     </div>
                   </div>
                 </div>

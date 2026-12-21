@@ -58,6 +58,7 @@ export function POSProvider({ children }) {
 
     setCart((prev) =>
       prev.map((item) => {
+        if (item.customPrice) return item;
         const base = item.mrp || item.unitPrice;
         const newRate = discount > 0 ? Math.round(base * (1 - discount / 100)) : base;
         return {
@@ -156,6 +157,15 @@ export function POSProvider({ children }) {
     const d = Math.max(0, parseFloat(discountAmount) || 0);
     setCart((prev) =>
       prev.map((item) => (item.productId === productId ? { ...item, discountAmount: d } : item))
+    );
+  };
+
+  const updateItemPrice = (productId, newPrice) => {
+    const p = Math.max(0, parseFloat(newPrice) || 0);
+    setCart((prev) =>
+      prev.map((item) =>
+        item.productId === productId ? { ...item, unitPrice: p, customPrice: true } : item
+      )
     );
   };
 
@@ -333,6 +343,7 @@ export function POSProvider({ children }) {
         addToCart,
         updateQuantity,
         updateItemDiscount,
+        updateItemPrice,
         removeFromCart,
         clearCart,
         loadEstimateIntoCart,
